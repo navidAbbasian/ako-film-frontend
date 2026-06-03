@@ -54,6 +54,19 @@ type Dict = {
     welcome: string;
     failed: string;
   };
+  streams: {
+    title: string;
+    loading: string;
+    none: string;
+    seeders: string;
+    size: string;
+    source: string;
+    copyMagnet: string;
+    copied: string;
+    season: string;
+    episode: string;
+    pickEpisode: string;
+  };
   common: { loading: string };
 };
 
@@ -101,6 +114,19 @@ const en: Dict = {
     welcome: "Hi",
     failed: "Something went wrong. Check your details and try again.",
   },
+  streams: {
+    title: "Available streams",
+    loading: "Finding streams…",
+    none: "No streams found yet. Try another episode or check back later.",
+    seeders: "seeders",
+    size: "size",
+    source: "source",
+    copyMagnet: "Copy magnet",
+    copied: "Copied!",
+    season: "Season",
+    episode: "Episode",
+    pickEpisode: "Pick a season & episode to find streams.",
+  },
   common: { loading: "Loading…" },
 };
 
@@ -147,6 +173,19 @@ const fa: Dict = {
     noAccount: "تازه‌واردی؟",
     welcome: "سلام",
     failed: "مشکلی پیش آمد. اطلاعات را بررسی کن و دوباره تلاش کن.",
+  },
+  streams: {
+    title: "استریم‌های موجود",
+    loading: "در حال پیدا کردن استریم…",
+    none: "فعلاً استریمی پیدا نشد. قسمت دیگری امتحان کن یا بعداً سر بزن.",
+    seeders: "سیدر",
+    size: "حجم",
+    source: "منبع",
+    copyMagnet: "کپی مگنت",
+    copied: "کپی شد!",
+    season: "فصل",
+    episode: "قسمت",
+    pickEpisode: "برای پیدا کردن استریم، فصل و قسمت را انتخاب کن.",
   },
   common: { loading: "در حال بارگذاری…" },
 };

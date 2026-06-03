@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { fetchDetail } from "@/lib/api";
 import { getDictionary, isLocale } from "@/lib/i18n";
+import { StreamSection } from "@/components/StreamSection";
 
 export default async function DetailPage({
   params,
@@ -81,27 +82,19 @@ export default async function DetailPage({
             {media.genres.length > 0 && <span>{media.genres.join(" · ")}</span>}
           </div>
 
-          {/* Play CTA — wired in Phase 3 (torrent engine) */}
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              disabled
-              title={dict.detail.playSoon}
-              className="cursor-not-allowed rounded-full bg-accent/60 px-6 py-2 font-semibold text-white"
-            >
-              ▶ {dict.detail.play}
-            </button>
-            {media.trailerKey && (
+          {/* Trailer (playback itself arrives with the torrent engine in Phase 3) */}
+          {media.trailerKey && (
+            <div className="flex flex-wrap items-center gap-3">
               <a
                 href={`https://www.youtube.com/watch?v=${media.trailerKey}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="rounded-full border border-border px-5 py-2 text-sm hover:border-accent"
               >
-                {dict.detail.trailer}
+                ▶ {dict.detail.trailer}
               </a>
-            )}
-          </div>
-          <p className="text-xs text-muted">{dict.detail.playSoon}</p>
+            </div>
+          )}
 
           {media.overview && (
             <div>
@@ -113,6 +106,13 @@ export default async function DetailPage({
           )}
         </div>
       </div>
+
+      <StreamSection
+        mediaType={mediaType}
+        imdbId={media.imdbId}
+        seasons={media.seasons}
+        dict={dict}
+      />
 
       {media.cast.length > 0 && (
         <section>

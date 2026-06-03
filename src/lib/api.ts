@@ -22,6 +22,12 @@ export interface CastMember {
   profileUrl: string | null;
 }
 
+export interface Season {
+  seasonNumber: number;
+  name: string;
+  episodeCount: number;
+}
+
 export interface MediaDetail {
   id: number;
   mediaType: "movie" | "tv";
@@ -37,6 +43,19 @@ export interface MediaDetail {
   genres: string[];
   cast: CastMember[];
   trailerKey: string | null;
+  seasons: Season[];
+}
+
+export interface StreamOption {
+  title: string;
+  quality: string;
+  qualityRank: number;
+  size: string | null;
+  seeders: number | null;
+  source: string | null;
+  infoHash: string;
+  fileIdx: number | null;
+  magnet: string;
 }
 
 export interface PublicUser {
@@ -78,6 +97,30 @@ export function fetchDetail(
   locale: Locale,
 ): Promise<MediaDetail> {
   return getJson<MediaDetail>(`/media/${mediaType}/${id}?lang=${locale}`);
+}
+
+// ---- client-side stream discovery ----
+
+export async function fetchMovieStreams(
+  imdbId: string,
+): Promise<StreamOption[]> {
+  return getJsonClient<StreamOption[]>(`/streams/movie/${imdbId}`);
+}
+
+export async function fetchSeriesStreams(
+  imdbId: string,
+  season: number,
+  episode: number,
+): Promise<StreamOption[]> {
+  return getJsonClient<StreamOption[]>(
+    `/streams/series/${imdbId}/${season}/${episode}`,
+  );
+}
+
+async function getJsonClient<T>(path: string): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`);
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json() as Promise<T>;
 }
 
 // ---- client-side auth calls ----
