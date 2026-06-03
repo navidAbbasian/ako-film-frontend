@@ -99,6 +99,43 @@ export function fetchDetail(
   return getJson<MediaDetail>(`/media/${mediaType}/${id}?lang=${locale}`);
 }
 
+// ---- playback (torrent engine) ----
+
+export interface ResolveResult {
+  infoHash: string;
+  name: string;
+  fileIdx: number;
+  fileName: string;
+  fileSize: number;
+  mode: "direct" | "remux";
+  files: { idx: number; name: string; size: number }[];
+}
+
+export interface PlayStatus {
+  progress: number;
+  downloaded: number;
+  downloadSpeed: number;
+  numPeers: number;
+}
+
+export async function resolveStream(
+  magnet: string,
+  fileIdx: number | null,
+): Promise<ResolveResult> {
+  return postJson<ResolveResult>("/play/resolve", {
+    magnet,
+    ...(fileIdx != null ? { fileIdx } : {}),
+  });
+}
+
+export function playUrl(infoHash: string, fileIdx: number): string {
+  return `${API_BASE}/play/${infoHash}/${fileIdx}`;
+}
+
+export async function fetchPlayStatus(infoHash: string): Promise<PlayStatus> {
+  return getJsonClient<PlayStatus>(`/play/${infoHash}/status`);
+}
+
 // ---- client-side stream discovery ----
 
 export async function fetchMovieStreams(

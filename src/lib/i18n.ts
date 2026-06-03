@@ -67,6 +67,15 @@ type Dict = {
     episode: string;
     pickEpisode: string;
   };
+  player: {
+    play: string;
+    preparing: string;
+    peers: string;
+    seekNote: string;
+    remuxNote: string;
+    close: string;
+    error: string;
+  };
   common: { loading: string };
 };
 
@@ -127,6 +136,15 @@ const en: Dict = {
     episode: "Episode",
     pickEpisode: "Pick a season & episode to find streams.",
   },
+  player: {
+    play: "Play",
+    preparing: "Preparing stream… connecting to peers",
+    peers: "peers",
+    seekNote: "Seek enabled",
+    remuxNote: "Live remux (seek limited)",
+    close: "Close",
+    error: "Couldn't start playback. Try another stream.",
+  },
   common: { loading: "Loading…" },
 };
 
@@ -186,6 +204,15 @@ const fa: Dict = {
     season: "فصل",
     episode: "قسمت",
     pickEpisode: "برای پیدا کردن استریم، فصل و قسمت را انتخاب کن.",
+  },
+  player: {
+    play: "پخش",
+    preparing: "آماده‌سازی استریم… اتصال به peerها",
+    peers: "peer",
+    seekNote: "seek فعال",
+    remuxNote: "remux زنده (seek محدود)",
+    close: "بستن",
+    error: "پخش شروع نشد. استریم دیگری را امتحان کن.",
   },
   common: { loading: "در حال بارگذاری…" },
 };

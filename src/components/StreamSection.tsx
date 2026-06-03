@@ -8,6 +8,7 @@ import {
   type StreamOption,
 } from "@/lib/api";
 import type { Dict } from "@/lib/i18n";
+import { Player } from "./Player";
 
 export function StreamSection({
   mediaType,
@@ -24,6 +25,7 @@ export function StreamSection({
   const [episode, setEpisode] = useState(1);
   const [streams, setStreams] = useState<StreamOption[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [playing, setPlaying] = useState<StreamOption | null>(null);
 
   const load = useCallback(async () => {
     if (!imdbId) return;
@@ -97,17 +99,40 @@ export function StreamSection({
       ) : streams && streams.length > 0 ? (
         <ul className="space-y-2">
           {streams.map((s, i) => (
-            <StreamRow key={`${s.infoHash}-${i}`} stream={s} dict={dict} />
+            <StreamRow
+              key={`${s.infoHash}-${i}`}
+              stream={s}
+              dict={dict}
+              onPlay={() => setPlaying(s)}
+            />
           ))}
         </ul>
       ) : (
         <p className="text-muted">{dict.streams.none}</p>
       )}
+
+      {playing && (
+        <Player
+          magnet={playing.magnet}
+          fileIdx={playing.fileIdx}
+          title={playing.title}
+          dict={dict}
+          onClose={() => setPlaying(null)}
+        />
+      )}
     </section>
   );
 }
 
-function StreamRow({ stream, dict }: { stream: StreamOption; dict: Dict }) {
+function StreamRow({
+  stream,
+  dict,
+  onPlay,
+}: {
+  stream: StreamOption;
+  dict: Dict;
+  onPlay: () => void;
+}) {
   const [copied, setCopied] = useState(false);
 
   async function copy() {
@@ -137,6 +162,12 @@ function StreamRow({ stream, dict }: { stream: StreamOption; dict: Dict }) {
           {stream.source && <span> · {stream.source}</span>}
         </p>
       </div>
+      <button
+        onClick={onPlay}
+        className="shrink-0 rounded-full bg-accent px-4 py-1 text-xs font-semibold text-white hover:bg-accent-soft"
+      >
+        ▶ {dict.player.play}
+      </button>
       <button
         onClick={copy}
         className="shrink-0 rounded-full border border-border px-3 py-1 text-xs hover:border-accent"
