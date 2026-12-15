@@ -108,6 +108,32 @@ export function rawUrl(r: Resolved): string {
   return `${API_BASE}${fileBase(r)}/raw?t=${r.token}`;
 }
 
+/** Same file as rawUrl, served as an attachment (resumable download). */
+export function downloadUrl(r: Resolved): string {
+  return `${rawUrl(r)}&dl=1`;
+}
+
+export function subtitleSrtUrl(id: string, name: string, offset = 0): string {
+  return `${API_BASE}/subtitles/${id}/srt?name=${encodeURIComponent(name)}${offset ? `&offset=${offset}` : ""}`;
+}
+
+/**
+ * Real start time of a live stream requested at `start` (the server finds
+ * the keyframe ffmpeg will start from, so subtitles and the clock stay
+ * aligned with audio/video). Falls back to `start`.
+ */
+export async function seekPoint(r: Resolved, start: number): Promise<number> {
+  if (start <= 0) return 0;
+  try {
+    const { start: real } = await call<{ start: number }>(
+      `${fileBase(r)}/seek?t=${r.token}&start=${start.toFixed(2)}`,
+    );
+    return Number.isFinite(real) ? real : start;
+  } catch {
+    return start;
+  }
+}
+
 export function liveUrl(r: Resolved, start: number, audio: number): string {
   return `${API_BASE}${fileBase(r)}/live?t=${r.token}&start=${start.toFixed(2)}&audio=${audio}`;
 }

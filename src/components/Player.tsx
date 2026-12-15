@@ -2,15 +2,19 @@
 
 /* eslint-disable @next/next/no-img-element -- stills/backdrops inside the player are decorative */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Locale } from "@/lib/i18n";
 import { fetchSeason, type Season, type SeasonDetail } from "@/lib/api";
 import {
   ApiError,
+  downloadUrl,
   liveUrl,
+  subtitleSrtUrl,
   parseSubtitleFile,
   playStatus,
   probe as probeApi,
   rawUrl,
+  seekPoint,
   resolve as resolveApi,
   resolveDirect,
   searchSubtitles,
@@ -57,7 +61,7 @@ export interface PlayerMedia {
 }
 
 type Phase = "resolving" | "probing" | "ready" | "error";
-type Page = "root" | "speed" | "subs" | "subStyle" | "audio" | "source" | "info";
+type Page = "root" | "speed" | "subs" | "subStyle" | "audio" | "source" | "info" | "download";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SUB_SIZES = [0.8, 1, 1.25, 1.5, 1.8];
@@ -208,9 +212,11 @@ export function Player({
           setOffset(0);
           setSrc(rawUrl(r));
         } else {
-          setOffset(start);
-          setTime(start);
-          setSrc(liveUrl(r, start, 0));
+          const real = await seekPoint(r, start);
+          if (cancelled) return;
+          setOffset(real);
+          setTime(real);
+          setSrc(liveUrl(r, real, 0));
         }
         setPhase("ready");
       })
@@ -237,6 +243,8 @@ export function Player({
   }, [source.magnet, source.fileIdx, source.url, source.directId, media.season, media.episode, attempt]);
 
   const resumed = useRef(false);
+  const seekReq = useRef(0);
+  const [pendingSeek, setPendingSeek] = useState<number | null>(null);
 
   // ---- download status ----
   useEffect(() => {
@@ -325,6 +333,7 @@ export function Player({
   const onTimeUpdate = () => {
     const v = videoRef.current;
     if (!v) return;
+    if (pendingSeek !== null) return; // ignore the old position until the seek lands
     setTime(offset + v.currentTime);
     if (v.buffered.length) setBufferedEnd(offset + v.buffered.end(v.buffered.length - 1));
     if (!info?.duration && Number.isFinite(v.duration)) setDuration(v.duration);
@@ -334,6 +343,7 @@ export function Player({
     if (!v) return;
     if (!live && !resumed.current && resumeAt > 5) v.currentTime = Math.max(0, resumeAt - 3);
     resumed.current = true;
+    setPendingSeek(null); // new stream is in (even if autoplay gets blocked)
     v.volume = volume;
     v.muted = muted;
     v.playbackRate = rate;
@@ -370,6 +380,9 @@ export function Player({
       if (!v) return;
       target = Math.max(0, Math.min(target, (duration || Infinity) - 1));
       setTime(target);
+      // Hold the bar at the new spot until the video really plays from there
+      // (the old stream keeps sending timeupdates meanwhile).
+      setPendingSeek(target);
       if (!live) {
         v.currentTime = target;
         return;
@@ -382,9 +395,17 @@ export function Player({
         }
       }
       if (!res) return;
-      setOffset(target);
       setWaiting(true);
-      setSrc(liveUrl(res, target, audioIdx));
+      v.pause(); // stop the old position's picture/sound while the new one loads
+      // Ask where the stream will really start (keyframe), then load it there.
+      const req = ++seekReq.current;
+      void seekPoint(res, target).then((real) => {
+        if (req !== seekReq.current) return; // a newer seek superseded this one
+        setOffset(real);
+        setTime(real);
+        setPendingSeek(real);
+        setSrc(liveUrl(res, real, audioIdx));
+      });
     },
     [res, live, offset, duration, audioIdx],
   );
@@ -436,10 +457,15 @@ export function Player({
     if (!res) return;
     setAudioIdx(idx);
     setForceLive(true);
-    setOffset(time);
     setWaiting(true);
-    setSrc(liveUrl(res, time, idx));
     setMenu(null);
+    const req = ++seekReq.current;
+    void seekPoint(res, time).then((real) => {
+      if (req !== seekReq.current) return;
+      setOffset(real);
+      setTime(real);
+      setSrc(liveUrl(res, real, idx));
+    });
   };
 
   const onUpload = async (file: File | undefined) => {
@@ -604,7 +630,7 @@ export function Player({
     return lines.length ? lines.join("\n") : null;
   }, [cues, subId, time, subDelay]);
 
-  const shown = dragging ?? time;
+  const shown = dragging ?? pendingSeek ?? time;
   const pct = duration ? Math.min(100, (shown / duration) * 100) : 0;
   const bufPct = duration ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
   const uiVisible = showUi || !playing || menu !== null || episodesOpen || phase !== "ready";
@@ -621,9 +647,12 @@ export function Player({
   const loadingText =
     phase === "resolving" ? t.connecting : phase === "probing" ? t.probing : t.buffering;
 
-  return (
+  // Portal to <body>: an ancestor with a transform (e.g. the episode side
+  // panel) would otherwise turn `fixed inset-0` into "fill that ancestor".
+  return createPortal(
     <div
       ref={boxRef}
+      data-ako-player
       className="fixed inset-0 z-[100] select-none overflow-hidden bg-black text-white"
       onMouseMove={wake}
       dir="ltr"
@@ -652,7 +681,11 @@ export function Player({
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onWaiting={() => setWaiting(true)}
-          onPlaying={() => setWaiting(false)}
+          onPlaying={() => {
+            setWaiting(false);
+            setPendingSeek(null);
+          }}
+          onSeeked={() => setPendingSeek(null)}
           onCanPlay={() => setWaiting(false)}
           onEnded={onEnded}
           onError={() => {
@@ -933,6 +966,15 @@ export function Player({
                 <Icon name="episodes" />
               </IconButton>
             )}
+            {res && (
+              <IconButton
+                label={t.download}
+                onClick={() => { setEpisodesOpen(false); setMenu(menu === "download" ? null : "download"); }}
+                active={menu === "download"}
+              >
+                <Icon name="download" />
+              </IconButton>
+            )}
             <IconButton
               label={t.subtitles}
               onClick={() => { setEpisodesOpen(false); setMenu(menu === "subs" ? null : "subs"); }}
@@ -940,8 +982,8 @@ export function Player({
             >
               <Icon name="cc" />
             </IconButton>
-            <IconButton label={t.settings} onClick={() => { setEpisodesOpen(false); setMenu(menu ? null : "root"); }} active={menu !== null && menu !== "subs"}>
-              <Icon name="gear" className={`h-6 w-6 transition-transform duration-300 ${menu && menu !== "subs" ? "rotate-45" : ""}`} />
+            <IconButton label={t.settings} onClick={() => { setEpisodesOpen(false); setMenu(menu ? null : "root"); }} active={menu !== null && menu !== "subs" && menu !== "download"}>
+              <Icon name="gear" className={`h-6 w-6 transition-transform duration-300 ${menu && menu !== "subs" && menu !== "download" ? "rotate-45" : ""}`} />
             </IconButton>
             {pipSupported && (
               <span className="max-sm:hidden">
@@ -983,6 +1025,49 @@ export function Player({
                 <MenuRow icon="hd" label={t.quality} value={source.quality ?? ""} onClick={() => setMenu("source")} />
               )}
               <MenuRow icon="info" label={t.info} value={modeLabel} onClick={() => setMenu("info")} />
+            </div>
+          )}
+
+          {menu === "download" && res && (
+            <div className="py-2">
+              <p className="px-5 pb-1 pt-2 text-sm font-bold">{t.download}</p>
+              <a
+                href={downloadUrl(res)}
+                onClick={() => setMenu(null)}
+                className="flex w-full items-start gap-3 px-5 py-3.5 text-start text-sm hover:bg-white/10"
+              >
+                <Icon name="download" className="mt-0.5 h-5 w-5 shrink-0 text-white/80" />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{t.downloadVideo}</span>
+                  <span className="mt-0.5 block truncate text-[11px] text-white/45" dir="ltr" style={{ textAlign: fa ? "right" : "left" }}>
+                    {res.fileName}
+                    {res.fileSize ? ` · ${(res.fileSize / 1024 ** 3).toFixed(2)} GB` : ""}
+                  </span>
+                </span>
+              </a>
+              {subId && subId !== "local" ? (
+                <a
+                  href={subtitleSrtUrl(subId, res.fileName ?? source.title, subDelay)}
+                  onClick={() => setMenu(null)}
+                  className="flex w-full items-start gap-3 px-5 py-3.5 text-start text-sm hover:bg-white/10"
+                >
+                  <Icon name="cc" className="mt-0.5 h-5 w-5 shrink-0 text-white/80" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">{t.downloadSub}</span>
+                    <span className="mt-0.5 block truncate text-[11px] text-white/45" dir="auto">
+                      {currentSub ? `${currentSub.lang === "fa" ? "فارسی" : currentSub.lang.toUpperCase()} · ${currentSub.label}` : ""}
+                    </span>
+                  </span>
+                </a>
+              ) : (
+                <div className="flex w-full items-start gap-3 px-5 py-3.5 text-sm opacity-50">
+                  <Icon name="cc" className="mt-0.5 h-5 w-5 shrink-0" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">{t.downloadSub}</span>
+                    <span className="mt-0.5 block text-[11px]">{fa ? "اول یک زیرنویس انتخاب کنید" : "Pick a subtitle first"}</span>
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -1180,7 +1265,8 @@ export function Player({
           onClose={() => setEpisodesOpen(false)}
         />
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1538,7 +1624,7 @@ function EpisodesDrawer({
 type IconName =
   | "play" | "pause" | "rewind" | "forward" | "next" | "episodes" | "cc" | "gear"
   | "pip" | "expand" | "shrink" | "back" | "muted" | "volLow" | "volHigh" | "speed"
-  | "audio" | "hd" | "info" | "chevron" | "check" | "upload" | "close";
+  | "audio" | "hd" | "info" | "chevron" | "check" | "upload" | "close" | "download";
 
 const PATHS: Record<IconName, { d: string; fill?: boolean }> = {
   play: { d: "M8 5.14v13.72a1 1 0 0 0 1.52.85l10.8-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z", fill: true },
@@ -1564,6 +1650,7 @@ const PATHS: Record<IconName, { d: string; fill?: boolean }> = {
   check: { d: "M5 12.5l4.5 4.5L19 7.5" },
   upload: { d: "M12 16V4M7 9l5-5 5 5M4 20h16" },
   close: { d: "M6 6l12 12M18 6L6 18" },
+  download: { d: "M12 4v11M7 10l5 5 5-5M5 20h14" },
 };
 
 function Icon({ name, className = "h-6 w-6" }: { name: IconName; className?: string }) {
