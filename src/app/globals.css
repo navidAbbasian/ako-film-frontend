@@ -1,49 +1,164 @@
 @import "tailwindcss";
 
+/*
+ * Ako Film — dark cinematic theme.
+ * Near-black canvas, layered surfaces, glass chrome and a warm
+ * amber→rose accent gradient. Token names are shared with
+ * StreamSection/Player/LibraryRows, keep them stable.
+ */
 :root {
-  --background: #0b0b0f;
-  --surface: #15151c;
-  --surface-2: #1d1d27;
-  --foreground: #ededed;
-  --muted: #9a9aa7;
-  --accent: #e50914;
-  --accent-soft: #ff3b44;
-  --border: #2a2a35;
+  color-scheme: dark;
+  --background: #07070b;
+  --surface: #111118;
+  --surface-2: #1b1b25;
+  --surface-3: #262633;
+  --foreground: #f5f5f7;
+  --muted: #9b9bb0;
+  --accent: #ff4f79; /* rose */
+  --accent-soft: #ff7a99;
+  --accent-2: #ffb14a; /* amber */
+  --accent-green: #ffb14a; /* legacy name: secondary accent */
+  --navy: #12121b; /* legacy name: dark chrome */
+  --navy-2: #1b1b25;
+  --border: rgb(255 255 255 / 0.08);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-2: var(--accent-2);
+  --color-accent-green: var(--accent-green);
+  --color-navy: var(--navy);
+  --color-navy-2: var(--navy-2);
   --color-border: var(--border);
+  --font-display: var(--font-outfit), var(--font-vazirmatn), system-ui,
+    sans-serif;
 }
 
 html,
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: system-ui, "Segoe UI", Tahoma, sans-serif;
 }
 
-/* Persian / RTL gets a font stack that renders Farsi cleanly */
-html[lang="fa"] body {
-  font-family: Tahoma, "Vazirmatn", "Segoe UI", sans-serif;
+body {
+  font-family:
+    var(--font-vazirmatn), system-ui, "Segoe UI", Tahoma, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-a {
-  color: inherit;
-  text-decoration: none;
+/* (link reset lives in Tailwind's preflight layer; an unlayered rule here
+   would override text-* utilities on links) */
+
+::selection {
+  background: rgb(255 79 121 / 0.35);
+}
+
+/* Brand gradient helpers (direction follows reading direction) */
+@utility bg-brand-gradient {
+  background-image: linear-gradient(
+    to right,
+    var(--accent-2) 0%,
+    var(--accent) 100%
+  );
+}
+[dir="rtl"] .bg-brand-gradient {
+  background-image: linear-gradient(
+    to left,
+    var(--accent-2) 0%,
+    var(--accent) 100%
+  );
+}
+@utility text-brand-gradient {
+  background-image: linear-gradient(
+    to right,
+    var(--accent-2) 0%,
+    var(--accent) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Frosted glass surface */
+@utility glass {
+  background: rgb(20 20 30 / 0.55);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgb(255 255 255 / 0.08);
+}
+
+/* Horizontal scrollers: hidden scrollbar, snap on touch */
+@utility scroller {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Outlined giant numbers for the Top 10 row */
+@utility rank-number {
+  font-family: var(--font-outfit), sans-serif;
+  font-weight: 900;
+  line-height: 0.8;
+  color: var(--background);
+  -webkit-text-stroke: 3px rgb(255 255 255 / 0.55);
+  paint-order: stroke fill;
 }
 
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
+::-webkit-scrollbar-track {
+  background: var(--background);
+}
 ::-webkit-scrollbar-thumb {
-  background: var(--surface-2);
+  background: var(--surface-3);
   border-radius: 8px;
+}
+
+@keyframes hero-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes hero-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@utility animate-hero-in {
+  animation: hero-in 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@keyframes like-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.35);
+  }
+  100% {
+    transform: scale(1);
+  }
 }

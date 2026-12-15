@@ -10,7 +10,7 @@ export function MediaGrid({
   locale: Locale;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+    <div className="grid grid-cols-2 gap-x-3 gap-y-7 min-[480px]:grid-cols-3 sm:gap-x-5 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
       {items.map((media) => (
         <MediaCard
           key={`${media.mediaType}-${media.id}`}

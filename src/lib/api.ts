@@ -1,7 +1,11 @@
 import type { Locale } from "./i18n";
 
+// In the browser we call the same origin (/api is proxied by next.config.ts);
+// on the server we talk to the backend directly.
 export const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:4000/api";
+  typeof window === "undefined"
+    ? `${process.env.BACKEND_URL ?? "http://localhost:4000"}/api`
+    : "/api";
 
 // ---- shared shapes (mirror the backend) ----
 
@@ -14,6 +18,15 @@ export interface MediaSummary {
   backdropUrl: string | null;
   releaseDate: string | null;
   voteAverage: number;
+  /** Localized (Persian) title when it differs from the original `title`. */
+  localTitle?: string | null;
+  genreIds?: number[];
+}
+
+/** Home hero carousel item. */
+export interface FeaturedItem extends MediaSummary {
+  logoUrl: string | null;
+  genres: string[];
 }
 
 export interface CastMember {
@@ -26,13 +39,51 @@ export interface Season {
   seasonNumber: number;
   name: string;
   episodeCount: number;
+  posterUrl?: string | null;
+  airDate?: string | null;
+}
+
+export interface CrewMember {
+  name: string;
+  /** TMDB job in English (Director, Creator, Screenplay, Writer, Novel, Story) */
+  job: string;
+}
+
+export interface Genre {
+  id: number;
+  name: string;
+}
+
+export interface Episode {
+  episodeNumber: number;
+  seasonNumber: number;
+  name: string;
+  overview: string;
+  stillUrl: string | null;
+  airDate: string | null;
+  runtime: number | null;
+  voteAverage: number;
+}
+
+export interface SeasonDetail {
+  seasonNumber: number;
+  name: string;
+  overview: string;
+  posterUrl: string | null;
+  airDate: string | null;
+  episodes: Episode[];
 }
 
 export interface MediaDetail {
   id: number;
   mediaType: "movie" | "tv";
   imdbId: string | null;
+  /** Original/English title (never Persian-translated). */
   title: string;
+  localTitle?: string | null;
+  /** English title logo (PNG) if available. */
+  logoUrl?: string | null;
+  originalTitle: string | null;
   overview: string;
   tagline: string | null;
   posterUrl: string | null;
@@ -40,10 +91,14 @@ export interface MediaDetail {
   releaseDate: string | null;
   runtime: number | null;
   voteAverage: number;
+  voteCount: number;
   genres: string[];
+  genreIds: number[];
   cast: CastMember[];
+  crew: CrewMember[];
   trailerKey: string | null;
   seasons: Season[];
+  recommendations: MediaSummary[];
 }
 
 export interface StreamOption {
@@ -56,12 +111,18 @@ export interface StreamOption {
   infoHash: string;
   fileIdx: number | null;
   magnet: string;
+  videoCodec: "h264" | "hevc" | "av1" | "unknown";
+  /** Likely plays without server-side re-encoding. */
+  browserFriendly: boolean;
+  releaseGroup: string | null;
 }
 
 export interface PublicUser {
   id: string;
   email: string;
   displayName: string;
+  /** "preset:<1..24>", a data: image URL, or null (→ initials) */
+  avatar?: string | null;
   createdAt: string;
 }
 
@@ -78,16 +139,104 @@ async function getJson<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export function fetchTrending(locale: Locale): Promise<MediaSummary[]> {
-  return getJson<MediaSummary[]>(`/media/trending?lang=${locale}`);
+export function fetchTrending(
+  locale: Locale,
+  window: "day" | "week" = "week",
+): Promise<MediaSummary[]> {
+  return getJson<MediaSummary[]>(
+    `/media/trending?lang=${locale}&window=${window}`,
+  );
+}
+
+export type MediaType = "movie" | "tv";
+
+export function fetchFeatured(locale: Locale): Promise<FeaturedItem[]> {
+  return getJson(`/media/featured?lang=${locale}`);
+}
+
+export function fetchTrendingType(
+  type: MediaType,
+  locale: Locale,
+  window: "day" | "week" = "week",
+): Promise<MediaSummary[]> {
+  return getJson(`/media/trending?lang=${locale}&window=${window}&type=${type}`);
+}
+export type DiscoverSort =
+  | "popularity.desc"
+  | "vote_average.desc"
+  | "primary_release_date.desc"
+  | "first_air_date.desc";
+
+export function fetchPopular(
+  type: MediaType,
+  locale: Locale,
+  page = 1,
+): Promise<MediaSummary[]> {
+  return getJson(`/media/popular/${type}?lang=${locale}&page=${page}`);
+}
+
+export function fetchTopRated(
+  type: MediaType,
+  locale: Locale,
+  page = 1,
+): Promise<MediaSummary[]> {
+  return getJson(`/media/top-rated/${type}?lang=${locale}&page=${page}`);
+}
+
+/** Movie / TV "right now" lists. */
+export function fetchList(
+  list: "now-playing" | "upcoming" | "on-the-air" | "airing-today",
+  locale: Locale,
+  page = 1,
+): Promise<MediaSummary[]> {
+  return getJson(`/media/${list}?lang=${locale}&page=${page}`);
+}
+
+export interface DiscoverOpts {
+  genre?: number;
+  sort?: DiscoverSort;
+  page?: number;
+  /** ISO 639-1 original language (e.g. "ko") */
+  originalLanguage?: string;
+  /** ISO 3166-1 origin country (e.g. "IR") */
+  country?: string;
+  /** Top-250 mode: rating-sorted with a high vote floor */
+  top?: boolean;
+}
+
+export function discoverPath(
+  type: MediaType,
+  locale: Locale,
+  opts: DiscoverOpts,
+): string {
+  const q = new URLSearchParams({ lang: locale, page: String(opts.page ?? 1) });
+  if (opts.genre) q.set("genre", String(opts.genre));
+  if (opts.sort) q.set("sort", opts.sort);
+  if (opts.originalLanguage) q.set("language", opts.originalLanguage);
+  if (opts.country) q.set("country", opts.country);
+  if (opts.top) q.set("top", "1");
+  return `/media/discover/${type}?${q}`;
+}
+
+export function fetchDiscover(
+  type: MediaType,
+  locale: Locale,
+  opts: DiscoverOpts,
+): Promise<MediaSummary[]> {
+  return getJson(discoverPath(type, locale, opts));
+}
+
+export function fetchGenres(type: MediaType, locale: Locale): Promise<Genre[]> {
+  return getJson(`/media/genres/${type}?lang=${locale}`);
 }
 
 export function fetchSearch(
   query: string,
   locale: Locale,
+  page = 1,
 ): Promise<MediaSummary[]> {
   return getJson<MediaSummary[]>(
-    `/media/search?q=${encodeURIComponent(query)}&lang=${locale}`,
+    `/media/search?q=${encodeURIComponent(query)}&lang=${locale}&page=${page}`,
   );
 }
 
@@ -97,6 +246,46 @@ export function fetchDetail(
   locale: Locale,
 ): Promise<MediaDetail> {
   return getJson<MediaDetail>(`/media/${mediaType}/${id}?lang=${locale}`);
+}
+
+// ---- client-side metadata ----
+
+export function fetchDiscoverClient(
+  type: MediaType,
+  locale: Locale,
+  opts: DiscoverOpts,
+): Promise<MediaSummary[]> {
+  return getJsonClient(discoverPath(type, locale, opts));
+}
+
+export type FixedList = "now-playing" | "upcoming" | "on-the-air" | "airing-today";
+
+export function fetchListClient(
+  list: FixedList,
+  locale: Locale,
+  page = 1,
+): Promise<MediaSummary[]> {
+  return getJsonClient(`/media/${list}?lang=${locale}&page=${page}`);
+}
+
+/** Live-search suggestions (≤8, original titles). Abortable. */
+export async function fetchSuggest(
+  q: string,
+  signal?: AbortSignal,
+): Promise<MediaSummary[]> {
+  const res = await fetch(`${API_BASE}/media/suggest?q=${encodeURIComponent(q)}`, {
+    signal,
+  });
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json() as Promise<MediaSummary[]>;
+}
+
+export function fetchSeason(
+  tvId: number,
+  season: number,
+  locale: Locale,
+): Promise<SeasonDetail> {
+  return getJsonClient(`/media/tv/${tvId}/season/${season}?lang=${locale}`);
 }
 
 // ---- playback (torrent engine) ----
@@ -162,22 +351,34 @@ async function getJsonClient<T>(path: string): Promise<T> {
 
 // ---- client-side auth calls ----
 
+export interface CaptchaAnswer {
+  captchaId: string;
+  captchaAnswer: string;
+}
+
+export async function apiCaptcha(): Promise<{ id: string; svg: string }> {
+  return getJsonClient("/auth/captcha");
+}
+
 export async function apiLogin(
   email: string,
   password: string,
+  captcha?: CaptchaAnswer,
 ): Promise<AuthResult> {
-  return postJson<AuthResult>("/auth/login", { email, password });
+  return postJson<AuthResult>("/auth/login", { email, password, ...captcha });
 }
 
 export async function apiRegister(
   email: string,
   displayName: string,
   password: string,
+  captcha?: CaptchaAnswer,
 ): Promise<AuthResult> {
   return postJson<AuthResult>("/auth/register", {
     email,
     displayName,
     password,
+    ...captcha,
   });
 }
 
