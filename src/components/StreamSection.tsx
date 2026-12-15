@@ -1,38 +1,98 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { useAuth } from "@/lib/auth-context";
 import {
   fetchMovieStreams,
   fetchSeriesStreams,
   type Season,
   type StreamOption,
 } from "@/lib/api";
-import type { Dict } from "@/lib/i18n";
-import { Player } from "./Player";
+import type { Dict, Locale } from "@/lib/i18n";
+import { fetchDirect, pickNextStream, rankStreams, type DirectSource } from "@/lib/play-api";
+import { getProgress, type Progress } from "@/lib/library";
+import { formatTime, playerDict, toFaDigits } from "@/lib/player-i18n";
+import { Player, type PlayerSource } from "./Player";
+import { useEpisodeSelection } from "./EpisodeSelection";
 
+export interface StreamMediaInfo {
+  tmdbId: number;
+  title: string;
+  /** Latin/original title — direct sources are matched by it. */
+  originalTitle?: string | null;
+  posterUrl?: string | null;
+  backdropUrl?: string | null;
+  logoUrl?: string | null;
+  year?: string | null;
+}
+
+const VISIBLE = 6;
+
+/**
+ * "Watch" section on a title page: source list (torrent + direct), resume,
+ * the player, and next-episode autoplay for series.
+ * Season/episode can be controlled from outside (EpisodeList) via
+ * `selected` + `onSelect`, or chosen with the built-in selectors.
+ */
 export function StreamSection({
   mediaType,
   imdbId,
   seasons,
-  dict,
+  media,
+  selected,
+  onSelect,
 }: {
   mediaType: "movie" | "tv";
   imdbId: string | null;
   seasons: Season[];
-  dict: Dict;
+  /** Kept for backward compatibility; strings come from player-i18n. */
+  dict?: Dict;
+  media?: StreamMediaInfo;
+  selected?: { season: number; episode: number };
+  onSelect?: (season: number, episode: number) => void;
 }) {
-  const [season, setSeason] = useState(seasons[0]?.seasonNumber ?? 1);
-  const [episode, setEpisode] = useState(1);
-  const [result, setResult] = useState<{
-    key: string;
-    data: StreamOption[];
-  } | null>(null);
-  const [playing, setPlaying] = useState<StreamOption | null>(null);
+  const params = useParams<{ locale: string; id: string }>();
+  const router = useRouter();
+  const { user } = useAuth();
+  const locale: Locale = params.locale === "en" ? "en" : "fa";
+  const t = playerDict(locale);
+  const n = (x: number | string) => (locale === "fa" ? toFaDigits(x) : String(x));
+  const info: StreamMediaInfo = media ?? { tmdbId: Number(params.id), title: "" };
 
-  // Movies: load once. Series: reload when season/episode changes.
-  const key = `${mediaType}:${imdbId}:${season}:${episode}`;
+  const shared = useEpisodeSelection();
+  const [innerSel, setInnerSel] = useState({
+    season: seasons[0]?.seasonNumber ?? 1,
+    episode: 1,
+  });
+  const sel = selected ?? shared?.sel ?? innerSel;
+  const sharedSelect = shared?.select;
+  const select = useCallback(
+    (season: number, episode: number) => {
+      setInnerSel({ season, episode });
+      sharedSelect?.(season, episode);
+      onSelect?.(season, episode);
+    },
+    [onSelect, sharedSelect],
+  );
+
+  const [result, setResult] = useState<{ key: string; data: StreamOption[] } | null>(null);
+  const [direct, setDirect] = useState<{ key: string; data: DirectSource[] } | null>(null);
+  const [tab, setTab] = useState<"torrent" | "direct">("torrent");
+  const [expanded, setExpanded] = useState(false);
+  const [qFilter, setQFilter] = useState<string>("all");
+  const [playing, setPlaying] = useState<{
+    source: PlayerSource;
+    season?: number;
+    episode?: number;
+    resumeAt: number;
+  } | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+
+  const key = `${mediaType}:${imdbId}:${sel.season}:${sel.episode}`;
   const loading = !!imdbId && result?.key !== key;
   const streams = result?.key === key ? result.data : null;
+  const directSources = direct?.key === key ? direct.data : [];
 
   useEffect(() => {
     if (!imdbId) return;
@@ -40,37 +100,156 @@ export function StreamSection({
     const request =
       mediaType === "movie"
         ? fetchMovieStreams(imdbId)
-        : fetchSeriesStreams(imdbId, season, episode);
+        : fetchSeriesStreams(imdbId, sel.season, sel.episode);
     request
       .catch((): StreamOption[] => [])
-      .then((data) => {
-        if (!cancelled) setResult({ key, data });
-      });
+      .then((data) => !cancelled && setResult({ key, data }));
     return () => {
       cancelled = true;
     };
-  }, [imdbId, mediaType, season, episode, key]);
+  }, [imdbId, mediaType, sel.season, sel.episode, key]);
+
+  useEffect(() => {
+    const title = info.originalTitle || info.title;
+    if (!title) return;
+    let cancelled = false;
+    fetchDirect({
+      type: mediaType,
+      title,
+      year: info.year,
+      season: mediaType === "tv" ? sel.season : undefined,
+      episode: mediaType === "tv" ? sel.episode : undefined,
+    })
+      .then((r) => !cancelled && setDirect({ key, data: r.sources }))
+      .catch(() => !cancelled && setDirect({ key, data: [] }));
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaType, info.originalTitle, info.title, info.year, sel.season, sel.episode, key]);
+
+  // Resume point for this title (server for users, localStorage for guests)
+  useEffect(() => {
+    if (!info.tmdbId) return;
+    getProgress(mediaType, info.tmdbId).then(setProgress).catch(() => undefined);
+  }, [mediaType, info.tmdbId, playing]);
+
+  const sorted = useMemo(() => {
+    if (!streams) return null;
+    return rankStreams(streams);
+  }, [streams]);
+
+  // Quality filter chips (only qualities present in this list, with counts).
+  const qualityCounts = useMemo(() => {
+    const c = new Map<string, number>();
+    for (const s of sorted ?? []) c.set(s.quality, (c.get(s.quality) ?? 0) + 1);
+    return QUALITY_ORDER.filter((q) => c.has(q)).map((q) => ({ q, count: c.get(q)! }));
+  }, [sorted]);
+
+  // ---- next episode ----
+  const nextOf = useCallback(
+    (season: number, episode: number): { season: number; episode: number } | null => {
+      const cur = seasons.find((s) => s.seasonNumber === season);
+      if (cur && episode < cur.episodeCount) return { season, episode: episode + 1 };
+      const nxt = seasons.find((s) => s.seasonNumber > season);
+      return nxt ? { season: nxt.seasonNumber, episode: 1 } : null;
+    },
+    [seasons],
+  );
+
+  const playNext = useCallback(async () => {
+    if (!playing || !imdbId || playing.season == null || playing.episode == null) return;
+    const nx = nextOf(playing.season, playing.episode);
+    if (!nx) return setPlaying(null);
+    const list = await fetchSeriesStreams(imdbId, nx.season, nx.episode).catch(() => []);
+    const pick = pickNextStream(list, {
+      releaseGroup: playing.source.releaseGroup ?? null,
+      quality: playing.source.quality,
+    });
+    select(nx.season, nx.episode);
+    if (!pick) return setPlaying(null);
+    setPlaying({
+      source: toSource(pick),
+      season: nx.season,
+      episode: nx.episode,
+      resumeAt: 0,
+    });
+  }, [playing, imdbId, nextOf, select]);
+
+  // Sources of the episode being played (for in-player source switching).
+  const playingKey = playing
+    ? `${mediaType}:${imdbId}:${playing.season ?? sel.season}:${playing.episode ?? sel.episode}`
+    : null;
+  const playingList = playingKey === key ? sorted : null;
+
+  const pickEpisode = useCallback(
+    async (season: number, episode: number) => {
+      if (!imdbId) return;
+      select(season, episode);
+      const list = await fetchSeriesStreams(imdbId, season, episode).catch(() => []);
+      const pick = pickNextStream(list, {
+        releaseGroup: playing?.source.releaseGroup ?? null,
+        quality: playing?.source.quality,
+      });
+      if (!pick) return setPlaying(null);
+      setPlaying({ source: toSource(pick), season, episode, resumeAt: 0 });
+    },
+    [imdbId, select, playing],
+  );
+
+  // Watching needs an account: send guests to login and back here after.
+  const start = (source: PlayerSource, resumeAt = 0) => {
+    if (!user) {
+      const back = `${window.location.pathname}#watch`;
+      router.push(`/${locale}/login?next=${encodeURIComponent(back)}`);
+      return;
+    }
+    setPlaying({
+      source,
+      season: mediaType === "tv" ? sel.season : undefined,
+      episode: mediaType === "tv" ? sel.episode : undefined,
+      resumeAt,
+    });
+  };
+
+  // "Continue S1E3 from 12:31"
+  const resumeHere =
+    progress &&
+    (mediaType === "movie" ||
+      (progress.season === sel.season && progress.episode === sel.episode))
+      ? progress
+      : null;
+  const resume = () => {
+    if (!resumeHere || !sorted?.length) return;
+    const same =
+      sorted.find((s) => s.infoHash === resumeHere.infoHash) ??
+      pickNextStream(sorted, {
+        releaseGroup: sorted.find((s) => s.title === resumeHere.releaseName)?.releaseGroup ?? null,
+      });
+    if (same) start(toSource(same), resumeHere.position);
+  };
 
   if (!imdbId) return null;
 
-  const currentSeason = seasons.find((s) => s.seasonNumber === season);
+  const currentSeason = seasons.find((s) => s.seasonNumber === sel.season);
   const episodeCount = currentSeason?.episodeCount ?? 1;
+  const activeQ = qualityCounts.some((x) => x.q === qFilter) ? qFilter : "all";
+  const filtered = sorted
+    ? activeQ === "all"
+      ? sorted
+      : sorted.filter((s) => s.quality === activeQ)
+    : null;
+  const list = filtered ? (expanded ? filtered : filtered.slice(0, VISIBLE)) : [];
 
   return (
-    <section className="space-y-4">
-      <h2 className="text-lg font-bold">{dict.streams.title}</h2>
-
-      {mediaType === "tv" && seasons.length > 0 && (
+    <section className="space-y-4" dir={locale === "fa" ? "rtl" : "ltr"}>
+      {mediaType === "tv" && seasons.length > 0 && !selected && (
         <div className="flex flex-wrap gap-3">
           <label className="text-sm">
-            <span className="me-2 text-muted">{dict.streams.season}</span>
+            <span className="me-2 opacity-70">{t.season}</span>
             <select
-              value={season}
-              onChange={(e) => {
-                setSeason(Number(e.target.value));
-                setEpisode(1);
-              }}
-              className="rounded-lg border border-border bg-surface px-3 py-1.5"
+              value={sel.season}
+              onChange={(e) => select(Number(e.target.value), 1)}
+              className="rounded-xl border border-white/10 bg-surface-2 px-3 py-2 text-white outline-none focus:border-accent/60"
             >
               {seasons.map((s) => (
                 <option key={s.seasonNumber} value={s.seasonNumber}>
@@ -80,15 +259,15 @@ export function StreamSection({
             </select>
           </label>
           <label className="text-sm">
-            <span className="me-2 text-muted">{dict.streams.episode}</span>
+            <span className="me-2 opacity-70">{t.episode}</span>
             <select
-              value={episode}
-              onChange={(e) => setEpisode(Number(e.target.value))}
-              className="rounded-lg border border-border bg-surface px-3 py-1.5"
+              value={sel.episode}
+              onChange={(e) => select(sel.season, Number(e.target.value))}
+              className="rounded-xl border border-white/10 bg-surface-2 px-3 py-2 text-white outline-none focus:border-accent/60"
             >
-              {Array.from({ length: episodeCount }, (_, i) => i + 1).map((n) => (
-                <option key={n} value={n}>
-                  {n}
+              {Array.from({ length: episodeCount }, (_, i) => i + 1).map((ep) => (
+                <option key={ep} value={ep}>
+                  {n(ep)}
                 </option>
               ))}
             </select>
@@ -96,86 +275,222 @@ export function StreamSection({
         </div>
       )}
 
-      {loading ? (
-        <p className="text-muted">{dict.streams.loading}</p>
-      ) : streams && streams.length > 0 ? (
+      {resumeHere && sorted && sorted.length > 0 && (
+        <button
+          onClick={resume}
+          className="bg-brand-gradient flex w-full items-center gap-3 rounded-2xl p-3 text-start font-bold text-black shadow-lg shadow-accent/20 transition hover:brightness-110 sm:w-auto sm:px-5"
+        >
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/85 text-white">▶</span>
+          <span>
+            {t.continueEp}
+            {mediaType === "tv" && resumeHere.season
+              ? ` · ${t.season} ${n(resumeHere.season)} ${t.episode} ${n(resumeHere.episode ?? 1)}`
+              : ""}
+            <span className="block text-xs font-medium opacity-80">
+              {t.resumeFrom} {formatTime(resumeHere.position, locale)}
+            </span>
+          </span>
+        </button>
+      )}
+
+      {directSources.length > 0 && (
+        <div className="flex gap-2">
+          {(["torrent", "direct"] as const).map((k) => (
+            <button
+              key={k}
+              onClick={() => setTab(k)}
+              className={`rounded-full px-4 py-1.5 text-sm font-semibold ${
+                tab === k ? "bg-white text-black" : "bg-white/[0.07] text-white/70 ring-1 ring-white/10 hover:text-white"
+              }`}
+            >
+              {k === "torrent" ? t.sourcesTorrent : t.sourcesDirect}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === "direct" && directSources.length > 0 ? (
         <ul className="space-y-2">
-          {streams.map((s, i) => (
-            <StreamRow
-              key={`${s.infoHash}-${i}`}
-              stream={s}
-              dict={dict}
-              onPlay={() => setPlaying(s)}
-            />
+          {directSources.map((d) => (
+            <li key={d.id} className="flex flex-wrap items-center gap-3 rounded-2xl bg-white/[0.04] px-4 py-3 ring-1 ring-white/[0.08] transition hover:bg-white/[0.07]">
+              <QualityBadge q={d.quality} />
+              <div className="min-w-0 flex-1">
+                <p className="line-clamp-1 text-sm font-medium text-white" dir="auto">{d.label}</p>
+                <p className="text-xs text-white/50">
+                  {d.kind === "dub" ? t.dubbed : d.kind === "sub" ? t.subbed : "CCloud"}
+                </p>
+              </div>
+              <PlayButton
+                label={t.play}
+                onClick={() =>
+                  start({ magnet: "", fileIdx: null, title: d.fileName, quality: d.quality, directId: d.id })
+                }
+              />
+            </li>
           ))}
         </ul>
+      ) : loading ? (
+        <div className="space-y-2">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-16 animate-pulse rounded-2xl bg-white/[0.05]" />
+          ))}
+          <p className="text-sm text-white/50">{t.loadingSources}</p>
+        </div>
+      ) : list.length > 0 ? (
+        <>
+          {qualityCounts.length > 1 && (
+            <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none]" role="tablist">
+              {[{ q: "all", count: sorted?.length ?? 0 }, ...qualityCounts].map(({ q, count }) => (
+                <button
+                  key={q}
+                  role="tab"
+                  aria-selected={activeQ === q}
+                  onClick={() => {
+                    setQFilter(q);
+                    setExpanded(false);
+                  }}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-semibold transition ${
+                    activeQ === q
+                      ? "bg-white text-black"
+                      : "bg-white/[0.07] text-white/80 ring-1 ring-white/10 hover:bg-white/15"
+                  }`}
+                >
+                  <span dir={q === "all" ? undefined : "ltr"}>{qualityLabel(q, locale)}</span>
+                  <span className={`text-xs ${activeQ === q ? "text-black/55" : "text-white/45"}`}>{n(count)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <ul className="space-y-2">
+            {list.map((s, i) => (
+              <li
+                key={`${s.infoHash}-${i}`}
+                className={`flex items-center gap-3 rounded-2xl px-3 py-3 ring-1 transition hover:bg-white/[0.07] sm:px-4 ${
+                  i === 0 ? "bg-accent/[0.07] ring-accent/50" : "bg-white/[0.04] ring-white/[0.08]"
+                }`}
+              >
+                <QualityBadge q={s.quality} />
+                <div className="min-w-0 flex-1">
+                  <p className="line-clamp-1 text-sm font-medium text-white" dir="ltr" style={{ textAlign: locale === "fa" ? "right" : "left" }}>
+                    {s.title}
+                  </p>
+                  <p className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-white/55">
+                    {i === 0 && <span className="font-bold text-accent-2">★ {t.recommended}</span>}
+                    {s.seeders != null && (
+                      <span className="text-emerald-400">
+                        ▲ {n(s.seeders)} {t.seeders}
+                      </span>
+                    )}
+                    {s.size && <span dir="ltr">{s.size}</span>}
+                    {s.source && <span>{s.source}</span>}
+                    {!s.browserFriendly && <span className="text-amber-400">⚙ {t.needsConversion}</span>}
+                  </p>
+                </div>
+                <PlayButton label={t.play} onClick={() => start(toSource(s))} />
+              </li>
+            ))}
+          </ul>
+          {filtered && filtered.length > VISIBLE && (
+            <button onClick={() => setExpanded((x) => !x)} className="text-sm font-semibold text-accent-2 hover:underline">
+              {expanded ? t.showLess : `${t.showAll} (${n(filtered.length)})`}
+            </button>
+          )}
+        </>
       ) : (
-        <p className="text-muted">{dict.streams.none}</p>
+        <p className="rounded-2xl bg-white/[0.04] p-5 text-sm text-white/60 ring-1 ring-white/[0.06]">{t.noSources}</p>
       )}
 
       {playing && (
         <Player
-          magnet={playing.magnet}
-          fileIdx={playing.fileIdx}
-          title={playing.title}
-          dict={dict}
+          key={`${playing.source.magnet || playing.source.directId || playing.source.url}:${playing.season}:${playing.episode}`}
+          source={playing.source}
+          media={{
+            tmdbId: info.tmdbId,
+            mediaType,
+            imdbId,
+            title: info.title,
+            posterUrl: info.posterUrl,
+            backdropUrl: info.backdropUrl,
+            logoUrl: info.logoUrl,
+            season: playing.season,
+            episode: playing.episode,
+          }}
+          locale={locale}
+          resumeAt={playing.resumeAt}
           onClose={() => setPlaying(null)}
+          hasNext={
+            mediaType === "tv" &&
+            playing.season != null &&
+            !!nextOf(playing.season, playing.episode ?? 1)
+          }
+          onNext={playNext}
+          alternatives={(playingList ?? []).slice(0, 25).map((s) => ({
+            source: toSource(s),
+            quality: s.quality,
+            seeders: s.seeders,
+            size: s.size,
+            friendly: s.browserFriendly,
+          }))}
+          onSwitchSource={(src, position) =>
+            setPlaying((p) => (p ? { ...p, source: src, resumeAt: position } : p))
+          }
+          seasons={seasons}
+          onPickEpisode={pickEpisode}
         />
       )}
     </section>
   );
 }
 
-function StreamRow({
-  stream,
-  dict,
-  onPlay,
-}: {
-  stream: StreamOption;
-  dict: Dict;
-  onPlay: () => void;
-}) {
-  const [copied, setCopied] = useState(false);
+const QUALITY_ORDER = ["1080p", "720p", "SD", "CAM", "Other"];
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(stream.magnet);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* clipboard unavailable */
-    }
+function qualityLabel(q: string, locale: Locale): string {
+  const fa = locale === "fa";
+  switch (q) {
+    case "all":
+      return fa ? "همه" : "All";
+    case "SD":
+      return "480p";
+    case "CAM":
+      return fa ? "پرده‌ای (CAM)" : "CAM";
+    case "Other":
+      return fa ? "نامشخص" : "Unknown";
+    default:
+      return q;
   }
+}
 
+function toSource(s: StreamOption): PlayerSource {
+  return {
+    magnet: s.magnet,
+    fileIdx: s.fileIdx,
+    title: s.title,
+    releaseGroup: s.releaseGroup,
+    quality: s.quality,
+  };
+}
+
+function QualityBadge({ q }: { q: string }) {
+  const hi = q === "4K" || q === "1080p";
   return (
-    <li className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface px-4 py-3">
-      <span className="rounded bg-accent/20 px-2 py-0.5 text-xs font-bold text-accent-soft">
-        {stream.quality}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="line-clamp-1 text-sm">{stream.title}</p>
-        <p className="text-xs text-muted">
-          {stream.seeders != null && (
-            <span className="text-emerald-400">
-              ▲ {stream.seeders} {dict.streams.seeders}
-            </span>
-          )}
-          {stream.size && <span> · {stream.size}</span>}
-          {stream.source && <span> · {stream.source}</span>}
-        </p>
-      </div>
-      <button
-        onClick={onPlay}
-        className="shrink-0 rounded-full bg-accent px-4 py-1 text-xs font-semibold text-white hover:bg-accent-soft"
-      >
-        ▶ {dict.player.play}
-      </button>
-      <button
-        onClick={copy}
-        className="shrink-0 rounded-full border border-border px-3 py-1 text-xs hover:border-accent"
-      >
-        {copied ? dict.streams.copied : dict.streams.copyMagnet}
-      </button>
-    </li>
+    <span
+      className={`shrink-0 rounded-md px-2 py-1 text-xs font-extrabold ${
+        hi ? "bg-brand-gradient text-black" : "bg-white/10 text-white"
+      }`}
+      dir="ltr"
+    >
+      {q}
+    </span>
+  );
+}
+
+function PlayButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      className="shrink-0 rounded-full bg-white px-4 py-2 text-xs font-bold text-black transition hover:bg-accent hover:text-white focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      ▶ {label}
+    </button>
   );
 }
