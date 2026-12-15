@@ -11,11 +11,9 @@ export function proxy(request: NextRequest) {
   );
   if (hasLocale) return;
 
-  // Pick locale from the Accept-Language header, fall back to default.
-  const accept = request.headers.get("accept-language") ?? "";
-  const preferred = accept.toLowerCase().startsWith("fa")
-    ? "fa"
-    : defaultLocale;
+  // Persian-first: most of our users browse with English-UI phones/browsers,
+  // so we don't trust Accept-Language here. English is one click away (/en).
+  const preferred = defaultLocale;
 
   request.nextUrl.pathname = `/${preferred}${pathname === "/" ? "" : pathname}`;
   return NextResponse.redirect(request.nextUrl);
@@ -23,5 +21,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Skip Next internals and static assets
-  matcher: ["/((?!_next|favicon.ico|.*\\..*).*)"],
+  matcher: ["/((?!api|_next|favicon.ico|.*\\..*).*)"],
 };

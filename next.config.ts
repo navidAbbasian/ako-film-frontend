@@ -1,9 +1,27 @@
 import type { NextConfig } from "next";
 
+// The browser only ever talks to this Next server; /api/* is proxied to the
+// NestJS backend so a single public origin serves pages, API and video.
+const BACKEND = process.env.BACKEND_URL ?? "http://localhost:4000";
+
 const nextConfig: NextConfig = {
+  // The dev badge sits on top of the player's play button.
+  devIndicators: false,
+  // Dev only: allow the workspace preview domain (comma-separated in env).
+  allowedDevOrigins: (process.env.DEV_ORIGINS ?? "*.codesa.ir")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
   images: {
     // TMDB posters/backdrops/profiles are served from here
     remotePatterns: [{ protocol: "https", hostname: "image.tmdb.org" }],
+  },
+  async rewrites() {
+    return {
+      beforeFiles: [{ source: "/api/:path*", destination: `${BACKEND}/api/:path*` }],
+      afterFiles: [],
+      fallback: [],
+    };
   },
 };
 
