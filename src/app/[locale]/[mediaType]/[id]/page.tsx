@@ -8,10 +8,8 @@ import { getDictionary, isLocale } from "@/lib/i18n";
 import { formatNumber, formatRuntime, formatYear } from "@/lib/format";
 import { container } from "@/lib/ui";
 import { StreamSection } from "@/components/StreamSection";
-import {
-  ConnectedEpisodeList,
-  EpisodeSelectionProvider,
-} from "@/components/EpisodeSelection";
+import { EpisodeSelectionProvider } from "@/components/EpisodeSelection";
+import { TvEpisodes } from "@/components/TvEpisodes";
 import { ScoreRing } from "@/components/ScoreRing";
 import { TrailerButton } from "@/components/TrailerButton";
 import { WatchlistButton } from "@/components/WatchlistButton";
@@ -167,7 +165,7 @@ export default async function DetailPage({ params }: Params) {
             <div className="flex flex-wrap items-center gap-3 pt-1">
               {media.imdbId && (
                 <a
-                  href="#watch"
+                  href={mediaType === "tv" ? "#episodes" : "#watch"}
                   className="bg-brand-gradient inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-8 py-3.5 text-lg font-extrabold text-black shadow-xl shadow-accent/25 transition hover:brightness-110 sm:flex-none"
                 >
                   <PlayIcon />
@@ -241,8 +239,8 @@ export default async function DetailPage({ params }: Params) {
 
       <div className={`${container} space-y-12 py-6 sm:py-10`}>
         <EpisodeSelectionProvider seasons={media.seasons}>
-          {/* ---------- Watch ---------- */}
-          {media.imdbId && (
+          {/* ---------- Watch (movies; series use the episode panel) ---------- */}
+          {mediaType === "movie" && media.imdbId && (
             <section
               id="watch"
               aria-labelledby="watch-title"
@@ -281,14 +279,26 @@ export default async function DetailPage({ params }: Params) {
 
           {/* ---------- Episodes (TV) ---------- */}
           {mediaType === "tv" && media.seasons.length > 0 && (
-            <Section title={dict.episodes.title}>
-              <ConnectedEpisodeList
-                tvId={media.id}
-                seasons={media.seasons}
-                locale={locale}
-                dict={dict}
-              />
-            </Section>
+            <div id="episodes" className="scroll-mt-20">
+              <Section title={dict.episodes.title}>
+                <TvEpisodes
+                  tvId={media.id}
+                  imdbId={media.imdbId}
+                  seasons={media.seasons}
+                  locale={locale}
+                  dict={dict}
+                  media={{
+                    tmdbId: media.id,
+                    title: media.title,
+                    originalTitle: media.originalTitle,
+                    posterUrl: media.posterUrl,
+                    backdropUrl: media.backdropUrl,
+                    logoUrl: media.logoUrl,
+                    year: media.releaseDate?.slice(0, 4) ?? null,
+                  }}
+                />
+              </Section>
+            </div>
           )}
         </EpisodeSelectionProvider>
 

@@ -60,6 +60,8 @@ export interface Episode {
   name: string;
   overview: string;
   stillUrl: string | null;
+  /** Large still for the episode page hero. */
+  stillHdUrl?: string | null;
   airDate: string | null;
   runtime: number | null;
   voteAverage: number;

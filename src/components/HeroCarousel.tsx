@@ -182,7 +182,7 @@ function Slide({ m, locale, dict }: { m: FeaturedItem; locale: Locale; dict: Dic
 
         <div className="flex gap-3 pt-1">
           <Link
-            href={`${href}#watch`}
+            href={`${href}#${m.mediaType === "tv" ? "episodes" : "watch"}`}
             className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-white px-7 py-3 font-bold text-black shadow-xl transition hover:bg-white/85 sm:flex-none"
           >
             <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden>

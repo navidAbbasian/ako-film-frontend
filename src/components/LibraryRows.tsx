@@ -71,7 +71,7 @@ export function LibraryRows({ locale }: { locale: Locale }) {
               const img = p.backdropUrl ?? p.posterUrl;
               return (
                 <div key={`${p.mediaType}-${p.tmdbId}`} className="group relative w-[78vw] max-w-[300px] shrink-0 snap-start sm:w-[340px] sm:max-w-none lg:w-[380px]">
-                  <Link href={`/${locale}/${p.mediaType}/${p.tmdbId}#watch`} className="block">
+                  <Link href={p.mediaType === "tv" ? `/${locale}/tv/${p.tmdbId}?ep=${p.season ?? 1}-${p.episode ?? 1}#episodes` : `/${locale}/movie/${p.tmdbId}#watch`} className="block">
                     <div className="relative aspect-video overflow-hidden rounded-2xl bg-surface-2 ring-1 ring-white/[0.06] transition duration-300 group-hover:-translate-y-1 group-hover:shadow-[0_18px_40px_-12px_rgba(255,79,121,0.45)] group-hover:ring-accent/50">
                       {img && (
                         <Image src={img} alt={p.title} fill sizes="300px" className="object-cover transition-transform group-hover:scale-105" />

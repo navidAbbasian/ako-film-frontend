@@ -272,7 +272,7 @@ function ProgressList({
             : null;
         return (
           <div key={keyOf(it)} className="group/item relative">
-            <Link href={`/${locale}/${it.mediaType}/${it.tmdbId}${finished ? "" : "#watch"}`} className="group block">
+            <Link href={finished ? `/${locale}/${it.mediaType}/${it.tmdbId}` : it.mediaType === "tv" ? `/${locale}/tv/${it.tmdbId}?ep=${it.season ?? 1}-${it.episode ?? 1}#episodes` : `/${locale}/movie/${it.tmdbId}#watch`} className="group block">
               <div className="relative aspect-video overflow-hidden rounded-2xl bg-surface-2 ring-1 ring-white/[0.06] transition duration-300 group-hover:-translate-y-1 group-hover:shadow-[0_18px_40px_-12px_rgba(255,79,121,0.45)] group-hover:ring-accent/50">
                 {img && (
                   <Image
