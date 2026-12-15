@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   fetchMovieStreams,
   fetchSeriesStreams,
@@ -23,31 +23,33 @@ export function StreamSection({
 }) {
   const [season, setSeason] = useState(seasons[0]?.seasonNumber ?? 1);
   const [episode, setEpisode] = useState(1);
-  const [streams, setStreams] = useState<StreamOption[] | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{
+    key: string;
+    data: StreamOption[];
+  } | null>(null);
   const [playing, setPlaying] = useState<StreamOption | null>(null);
 
-  const load = useCallback(async () => {
-    if (!imdbId) return;
-    setLoading(true);
-    setStreams(null);
-    try {
-      const data =
-        mediaType === "movie"
-          ? await fetchMovieStreams(imdbId)
-          : await fetchSeriesStreams(imdbId, season, episode);
-      setStreams(data);
-    } catch {
-      setStreams([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [imdbId, mediaType, season, episode]);
-
   // Movies: load once. Series: reload when season/episode changes.
+  const key = `${mediaType}:${imdbId}:${season}:${episode}`;
+  const loading = !!imdbId && result?.key !== key;
+  const streams = result?.key === key ? result.data : null;
+
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!imdbId) return;
+    let cancelled = false;
+    const request =
+      mediaType === "movie"
+        ? fetchMovieStreams(imdbId)
+        : fetchSeriesStreams(imdbId, season, episode);
+    request
+      .catch((): StreamOption[] => [])
+      .then((data) => {
+        if (!cancelled) setResult({ key, data });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [imdbId, mediaType, season, episode, key]);
 
   if (!imdbId) return null;
 

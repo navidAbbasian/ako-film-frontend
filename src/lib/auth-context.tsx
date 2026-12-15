@@ -35,17 +35,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // On mount, restore session from a stored token.
   useEffect(() => {
-    const token =
-      typeof window !== "undefined" ? localStorage.getItem(TOKEN_KEY) : null;
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    fetch(`${API_BASE}/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: PublicUser | null) => setUser(data))
+    const token = localStorage.getItem(TOKEN_KEY);
+    const session: Promise<PublicUser | null> = token
+      ? fetch(`${API_BASE}/auth/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }).then((res) => (res.ok ? (res.json() as Promise<PublicUser>) : null))
+      : Promise.resolve(null);
+    session
+      .then(setUser)
       .catch(() => setUser(null))
       .finally(() => setLoading(false));
   }, []);
