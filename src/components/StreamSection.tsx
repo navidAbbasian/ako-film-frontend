@@ -10,7 +10,16 @@ import {
   type StreamOption,
 } from "@/lib/api";
 import type { Dict, Locale } from "@/lib/i18n";
-import { fetchDirect, pickNextStream, rankStreams, type DirectSource } from "@/lib/play-api";
+import {
+  downloadUrl,
+  fetchDirect,
+  pickNextStream,
+  rankStreams,
+  resolve as resolveTorrent,
+  resolveDirect,
+  type DirectSource,
+  type Resolved,
+} from "@/lib/play-api";
 import { getProgress, type Progress } from "@/lib/library";
 import { formatTime, playerDict, toFaDigits } from "@/lib/player-i18n";
 import { Player, type PlayerSource } from "./Player";
@@ -196,6 +205,42 @@ export function StreamSection({
     [imdbId, select, playing],
   );
 
+  // Download: resolve on the server, then hand the browser a file URL
+  // (Content-Disposition: attachment, resumable with Range).
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [dlError, setDlError] = useState<string | null>(null);
+  const download = async (key: string, run: () => Promise<Resolved>) => {
+    if (!user) {
+      router.push(`/${locale}/login?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
+      return;
+    }
+    setDownloading(key);
+    setDlError(null);
+    try {
+      const r = await run();
+      const a = document.createElement("a");
+      a.href = downloadUrl(r);
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      setDlError(key);
+    } finally {
+      setDownloading(null);
+    }
+  };
+  const downloadTorrent = (s: StreamOption) =>
+    download(s.infoHash + (s.fileIdx ?? ""), () =>
+      resolveTorrent({
+        magnet: s.magnet,
+        fileIdx: s.fileIdx,
+        season: mediaType === "tv" ? sel.season : undefined,
+        episode: mediaType === "tv" ? sel.episode : undefined,
+      }),
+    );
+  const downloadDirect = (d: DirectSource) => download(d.id, () => resolveDirect(d.id));
+
   // Watching needs an account: send guests to login and back here after.
   const start = (source: PlayerSource, resumeAt = 0) => {
     if (!user) {
@@ -320,6 +365,12 @@ export function StreamSection({
                   {d.kind === "dub" ? t.dubbed : d.kind === "sub" ? t.subbed : "CCloud"}
                 </p>
               </div>
+              <DownloadButton
+                label={t.download}
+                busy={downloading === d.id}
+                failed={dlError === d.id}
+                onClick={() => downloadDirect(d)}
+              />
               <PlayButton
                 label={t.play}
                 onClick={() =>
@@ -355,7 +406,7 @@ export function StreamSection({
                       : "bg-white/[0.07] text-white/80 ring-1 ring-white/10 hover:bg-white/15"
                   }`}
                 >
-                  <span dir={q === "all" ? undefined : "ltr"}>{qualityLabel(q, locale)}</span>
+                  <span dir={/^[\x20-\x7e]+$/.test(qualityLabel(q, locale)) ? "ltr" : undefined}>{qualityLabel(q, locale)}</span>
                   <span className={`text-xs ${activeQ === q ? "text-black/55" : "text-white/45"}`}>{n(count)}</span>
                 </button>
               ))}
@@ -386,6 +437,12 @@ export function StreamSection({
                     {!s.browserFriendly && <span className="text-amber-400">⚙ {t.needsConversion}</span>}
                   </p>
                 </div>
+                <DownloadButton
+                  label={t.download}
+                  busy={downloading === s.infoHash + (s.fileIdx ?? "")}
+                  failed={dlError === s.infoHash + (s.fileIdx ?? "")}
+                  onClick={() => downloadTorrent(s)}
+                />
                 <PlayButton label={t.play} onClick={() => start(toSource(s))} />
               </li>
             ))}
@@ -481,6 +538,40 @@ function QualityBadge({ q }: { q: string }) {
     >
       {q}
     </span>
+  );
+}
+
+function DownloadButton({
+  label,
+  busy,
+  failed,
+  onClick,
+}: {
+  label: string;
+  busy: boolean;
+  failed: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={busy}
+      aria-label={label}
+      title={label}
+      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ring-1 transition disabled:cursor-wait ${
+        failed
+          ? "bg-rose-500/15 text-rose-300 ring-rose-400/40"
+          : "bg-white/[0.06] text-white/80 ring-white/15 hover:bg-white/15 hover:text-white"
+      }`}
+    >
+      {busy ? (
+        <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/25 border-t-white" />
+      ) : (
+        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
+        </svg>
+      )}
+    </button>
   );
 }
 
