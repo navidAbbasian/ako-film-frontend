@@ -67,6 +67,8 @@ export interface Probe {
   audio: AudioTrack[];
   mode: "direct" | "remux" | "transcode";
   ffmpeg: boolean;
+  /** Server policy: who gets HLS for remux/transcode files. */
+  hls?: "apple" | "all" | "off";
 }
 
 export interface PlayStatus {
@@ -132,6 +134,36 @@ export async function seekPoint(r: Resolved, start: number): Promise<number> {
   } catch {
     return start;
   }
+}
+
+/** HLS playlist (VOD) for files that need conversion. */
+export function hlsUrl(r: Resolved, audio: number): string {
+  return `${API_BASE}${fileBase(r)}/hls/index.m3u8?t=${r.token}&audio=${audio}`;
+}
+
+/** iPhone / iPad / Safari: their <video> needs Range-able sources or HLS. */
+export function isAppleBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent;
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
+    /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua)
+  );
+}
+
+/**
+ * Use HLS for this file on this device? Direct files never need it.
+ * localStorage "ako_hls" = "1" forces it on (testing), "0" off.
+ */
+export function shouldUseHls(p: Probe): boolean {
+  if (p.mode === "direct" || !p.ffmpeg) return false;
+  const force = typeof localStorage !== "undefined" ? localStorage.getItem("ako_hls") : null;
+  if (force === "1") return true;
+  if (force === "0") return false;
+  if (p.hls === "all") return true;
+  if (p.hls === "apple") return isAppleBrowser();
+  return false;
 }
 
 export function liveUrl(r: Resolved, start: number, audio: number): string {

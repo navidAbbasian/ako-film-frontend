@@ -14,6 +14,9 @@ import {
   playStatus,
   probe as probeApi,
   rawUrl,
+  hlsUrl,
+  shouldUseHls,
+  isAppleBrowser,
   seekPoint,
   resolve as resolveApi,
   resolveDirect,
@@ -165,7 +168,18 @@ export function Player({
   const [subBg, setSubBg] = useState(prefs.bg ?? true);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
 
-  const live = !!info && (info.mode !== "direct" || forceLive);
+  // HLS (iOS/Safari or forced): the player seeks natively on a full
+  // timeline, so it's not "live" (no offset bookkeeping).
+  const [useHls, setUseHls] = useState(false);
+  const live = !!info && !useHls && (info.mode !== "direct" || forceLive);
+  const restoreAt = useRef<number | null>(null);
+  // Safari/iOS play HLS themselves; elsewhere (testing / later rollout) hls.js.
+  const [nativeHls] = useState(
+    () =>
+      typeof document !== "undefined" &&
+      isAppleBrowser() &&
+      document.createElement("video").canPlayType("application/vnd.apple.mpegurl") !== "",
+  );
 
   useEffect(() => {
     localStorage.setItem(
@@ -211,6 +225,10 @@ export function Player({
         if (p.mode === "direct") {
           setOffset(0);
           setSrc(rawUrl(r));
+        } else if (shouldUseHls(p)) {
+          setUseHls(true);
+          setOffset(0);
+          setSrc(hlsUrl(r, 0));
         } else {
           const real = await seekPoint(r, start);
           if (cancelled) return;
@@ -243,6 +261,68 @@ export function Player({
   }, [source.magnet, source.fileIdx, source.url, source.directId, media.season, media.episode, attempt]);
 
   const resumed = useRef(false);
+
+  // Stall guard: playing, data buffered ahead, but the clock hasn't moved
+  // for ~3 s (seen with some MSE/HLS decoders) → nudge it forward a hair.
+  useEffect(() => {
+    if (phase !== "ready") return;
+    let last = -1;
+    let still = 0;
+    const id = setInterval(() => {
+      const v = videoRef.current;
+      if (!v || v.paused || v.seeking || v.ended) {
+        still = 0;
+        return;
+      }
+      const t = v.currentTime;
+      let ahead = 0;
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.start(i) <= t + 0.3 && v.buffered.end(i) > t) ahead = v.buffered.end(i) - t;
+      }
+      still = Math.abs(t - last) < 0.01 && ahead > 1 ? still + 1 : 0;
+      last = t;
+      if (still >= 3) {
+        still = 0;
+        v.currentTime = t + 0.1;
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [phase, src]);
+
+  // hls.js for browsers without native HLS (loaded only when needed).
+  useEffect(() => {
+    if (!useHls || nativeHls || !src) return;
+    const v = videoRef.current;
+    if (!v) return;
+    let cancelled = false;
+    let instance: { destroy(): void } | null = null;
+    void import("hls.js").then(({ default: Hls }) => {
+      if (cancelled) return;
+      if (!Hls.isSupported()) {
+        v.src = src;
+        return;
+      }
+      const h = new Hls({ maxBufferLength: 30, backBufferLength: 60 });
+      instance = h;
+      h.on(Hls.Events.ERROR, (_e, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          h.recoverMediaError();
+          return;
+        }
+        const code = (data.response as { code?: number } | undefined)?.code;
+        setErrorMsg(code === 503 ? t.busy : t.error);
+        setPhase("error");
+      });
+      h.loadSource(src);
+      h.attachMedia(v);
+    });
+    return () => {
+      cancelled = true;
+      instance?.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- t is stable per locale
+  }, [useHls, nativeHls, src]);
   const seekReq = useRef(0);
   const [pendingSeek, setPendingSeek] = useState<number | null>(null);
 
@@ -341,7 +421,10 @@ export function Player({
   const onLoadedMetadata = () => {
     const v = videoRef.current;
     if (!v) return;
-    if (!live && !resumed.current && resumeAt > 5) v.currentTime = Math.max(0, resumeAt - 3);
+    if (restoreAt.current != null) {
+      v.currentTime = restoreAt.current; // e.g. after switching the HLS audio track
+      restoreAt.current = null;
+    } else if (!live && !resumed.current && resumeAt > 5) v.currentTime = Math.max(0, resumeAt - 3);
     resumed.current = true;
     setPendingSeek(null); // new stream is in (even if autoplay gets blocked)
     v.volume = volume;
@@ -455,6 +538,17 @@ export function Player({
 
   const chooseAudio = (idx: number) => {
     if (!res) return;
+    if (info && (useHls || shouldUseHls({ ...info, mode: "remux" }))) {
+      // HLS: same timeline, new audio rendition — reload and come back here.
+      setAudioIdx(idx);
+      setUseHls(true);
+      setMenu(null);
+      setWaiting(true);
+      restoreAt.current = time;
+      setOffset(0);
+      setSrc(hlsUrl(res, idx));
+      return;
+    }
     setAudioIdx(idx);
     setForceLive(true);
     setWaiting(true);
@@ -671,7 +765,7 @@ export function Player({
         <video
           key={src}
           ref={videoRef}
-          src={src}
+          src={useHls && !nativeHls ? undefined : src}
           className="absolute inset-0 h-full w-full"
           playsInline
           autoPlay
