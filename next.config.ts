@@ -5,6 +5,8 @@ import type { NextConfig } from "next";
 const BACKEND = process.env.BACKEND_URL ?? "http://localhost:4000";
 
 const nextConfig: NextConfig = {
+  // Self-contained server for the Docker image (see Dockerfile).
+  output: "standalone",
   // The dev badge sits on top of the player's play button.
   devIndicators: false,
   // Dev only: allow the workspace preview domain (comma-separated in env).
