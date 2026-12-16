@@ -69,6 +69,14 @@ export function Footer({ locale, dict }: { locale: Locale; dict: Dict }) {
         <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-1 px-4 py-5 sm:px-8 lg:px-12 text-xs text-white/35 sm:flex-row sm:justify-between">
           <p>
             © {year} {dict.appName}. {dict.footer.rights}
+            <span className="mx-2">·</span>
+            <Link href={`/${locale}/terms`} className="hover:text-white">
+              {locale === "fa" ? "قوانین استفاده" : "Terms"}
+            </Link>
+            <span className="mx-2">·</span>
+            <Link href={`/${locale}/privacy`} className="hover:text-white">
+              {locale === "fa" ? "حریم خصوصی" : "Privacy"}
+            </Link>
           </p>
           <p>{dict.footer.disclaimer}</p>
         </div>
