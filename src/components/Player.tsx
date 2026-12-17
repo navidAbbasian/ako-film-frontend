@@ -30,6 +30,7 @@ import {
 } from "@/lib/play-api";
 import { saveProgress } from "@/lib/library";
 import { formatTime, playerDict, toFaDigits, type PlayerDict } from "@/lib/player-i18n";
+import { reportClientError } from "@/lib/report-error";
 
 export interface PlayerSource {
   magnet: string;
@@ -253,6 +254,9 @@ export function Player({
                   : t.error,
         );
         setPhase("error");
+        if (st !== 401 && st !== 429) {
+          reportClientError(`play failed (${st || "network"}): ${(err as Error).message}`, "player", { url: source.title });
+        }
       });
     return () => {
       cancelled = true;
@@ -313,6 +317,7 @@ export function Player({
         const code = (data.response as { code?: number } | undefined)?.code;
         setErrorMsg(code === 503 ? t.busy : t.error);
         setPhase("error");
+        reportClientError(`hls ${data.type}: ${data.details ?? code ?? 'fatal'}`, "player", { url: source.title });
       });
       h.loadSource(src);
       h.attachMedia(v);
@@ -786,6 +791,7 @@ export function Player({
             if (phase === "ready") {
               setErrorMsg(t.error);
               setPhase("error");
+              reportClientError(`video element error ${videoRef.current?.error?.code ?? "?"} (${videoRef.current?.error?.message ?? ""})`, "player", { url: source.title });
             }
           }}
         />

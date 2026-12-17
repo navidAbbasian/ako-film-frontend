@@ -3,6 +3,7 @@ import { Outfit, Vazirmatn } from "next/font/google";
 import { notFound } from "next/navigation";
 import "../globals.css";
 import { AuthProvider } from "@/lib/auth-context";
+import { ClientErrorReporter } from "@/components/ClientErrorReporter";
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
 import { dir, getDictionary, isLocale, locales } from "@/lib/i18n";
@@ -55,6 +56,7 @@ export default async function LocaleLayout({
     <html lang={locale} dir={dir(locale)} className={`${vazirmatn.variable} ${outfit.variable}`}>
       <body className="flex min-h-screen flex-col">
         <AuthProvider>
+          <ClientErrorReporter />
           <Header locale={locale} dict={dict} />
           {/* Header is fixed & translucent; this spacer keeps content clear
               of it. Full-bleed heroes pull themselves up under it with

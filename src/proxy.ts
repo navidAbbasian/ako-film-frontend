@@ -21,5 +21,5 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // Skip Next internals and static assets
-  matcher: ["/((?!api|_next|favicon.ico|.*\\..*).*)"],
+  matcher: ["/((?!api|grafana|_next|favicon.ico|.*\\..*).*)"],
 };
