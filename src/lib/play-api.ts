@@ -69,6 +69,8 @@ export interface Probe {
   ffmpeg: boolean;
   /** Server policy: who gets HLS for remux/transcode files. */
   hls?: "apple" | "all" | "off";
+  /** HLS costs the server no more than the progressive stream for this file. */
+  hlsEfficient?: boolean;
 }
 
 export interface PlayStatus {
@@ -161,8 +163,11 @@ export function shouldUseHls(p: Probe): boolean {
   const force = typeof localStorage !== "undefined" ? localStorage.getItem("ako_hls") : null;
   if (force === "1") return true;
   if (force === "0") return false;
-  if (p.hls === "all") return true;
-  if (p.hls === "apple") return isAppleBrowser();
+  // Apple devices can't play the progressive stream at all → always HLS.
+  if (p.hls === "all" || p.hls === "apple") {
+    if (isAppleBrowser()) return true;
+    return p.hls === "all" && p.hlsEfficient !== false;
+  }
   return false;
 }
 
