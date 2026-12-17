@@ -5,6 +5,10 @@ import type { NextConfig } from "next";
 const BACKEND = process.env.BACKEND_URL ?? "http://localhost:4000";
 
 const nextConfig: NextConfig = {
+  // Don't generate AGENTS.md — one project document lives in the backend repo.
+  agentRules: false,
+  // …and no AGENTS.md either (upgrade reminders are part of the same file).
+  experimental: { agentUpgrade: false },
   // Self-contained server for the Docker image (see Dockerfile).
   output: "standalone",
   // The dev badge sits on top of the player's play button.
