@@ -31,6 +31,7 @@ import {
 import { saveProgress } from "@/lib/library";
 import { formatTime, playerDict, toFaDigits, type PlayerDict } from "@/lib/player-i18n";
 import { reportClientError } from "@/lib/report-error";
+import { fetchAds, reportAdEvent, type Ad } from "@/lib/ads";
 
 export interface PlayerSource {
   magnet: string;
@@ -107,6 +108,7 @@ export function Player({
   onSwitchSource,
   seasons = [],
   onPickEpisode,
+  skipPreroll = false,
 }: {
   source: PlayerSource;
   media: PlayerMedia;
@@ -119,6 +121,8 @@ export function Player({
   onSwitchSource?: (source: PlayerSource, position: number) => void;
   seasons?: Season[];
   onPickEpisode?: (season: number, episode: number) => void;
+  /** Don't show the pre-roll again (e.g. when switching source mid-playback). */
+  skipPreroll?: boolean;
 }) {
   const t = playerDict(locale);
   const fa = locale === "fa";
@@ -169,6 +173,25 @@ export function Player({
   const [subBg, setSubBg] = useState(prefs.bg ?? true);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
 
+  // Ads: a pre-roll video before the main video starts (skippable after
+  // `skipAfterSeconds`), and closable banner cards over the video.
+  const [prerollAd, setPrerollAd] = useState<Ad | null>(null);
+  const [adTime, setAdTime] = useState(0);
+  const [adDuration, setAdDuration] = useState(0);
+  const [adBlocked, setAdBlocked] = useState(false); // autoplay was refused → show a play button
+  const adVideoRef = useRef<HTMLVideoElement>(null);
+  const adImpression = useRef(false);
+  const [banners, setBanners] = useState<Ad[]>([]);
+  const [closedBanners, setClosedBanners] = useState<string[]>([]);
+  const bannerImpressions = useRef(new Set<string>());
+  // The main video waits while ads are being fetched / the pre-roll is playing.
+  const blockMainRef = useRef(true);
+  const mainReadyRef = useRef(false);
+  const adRef = useRef<Ad | null>(null);
+  useEffect(() => {
+    adRef.current = prerollAd;
+  }, [prerollAd]);
+
   // HLS (iOS/Safari or forced): the player seeks natively on a full
   // timeline, so it's not "live" (no offset bookkeeping).
   const [useHls, setUseHls] = useState(false);
@@ -200,6 +223,53 @@ export function Player({
     const id = setTimeout(() => setRipple(null), 600);
     return () => clearTimeout(id);
   }, [ripple]);
+
+  // Start the main video once metadata is in and no ad is in the way.
+  const maybeStartMain = useCallback(() => {
+    if (blockMainRef.current) return;
+    const v = videoRef.current;
+    if (!v || !mainReadyRef.current) return;
+    v.play().catch(() => setPlaying(false));
+  }, []);
+
+  // Load ads once when the player opens.
+  useEffect(() => {
+    let cancelled = false;
+    if (skipPreroll) {
+      blockMainRef.current = false;
+      maybeStartMain();
+      void fetchAds("banner").then((list) => !cancelled && setBanners(list.slice(0, 2)));
+      return () => {
+        cancelled = true;
+      };
+    }
+    void fetchAds("preroll").then((list) => {
+      if (cancelled) return;
+      if (list.length) {
+        blockMainRef.current = true;
+        videoRef.current?.pause(); // in case it already started
+        setPrerollAd(list[0]);
+      } else {
+        blockMainRef.current = false;
+        maybeStartMain();
+      }
+    });
+    void fetchAds("banner").then((list) => !cancelled && setBanners(list.slice(0, 2)));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per player
+  }, []);
+
+  const finishAd = useCallback((type: "skip" | "complete") => {
+    const ad = adRef.current;
+    if (!ad) return;
+    reportAdEvent(ad.id, type);
+    adRef.current = null;
+    setPrerollAd(null);
+    blockMainRef.current = false;
+    maybeStartMain();
+  }, [maybeStartMain]);
 
   // ---- 1. resolve torrent → 2. probe codecs ----
   useEffect(() => {
@@ -435,12 +505,23 @@ export function Player({
     v.volume = volume;
     v.muted = muted;
     v.playbackRate = rate;
-    v.play().catch(() => setPlaying(false));
+    mainReadyRef.current = true;
+    maybeStartMain();
   };
   const onEnded = () => {
     persist();
     if (hasNext && onNext) setNextCountdown(8);
   };
+
+  // A banner counts as an impression once, when it is actually on screen.
+  useEffect(() => {
+    if (phase !== "ready" || prerollAd || !playing) return;
+    for (const b of banners) {
+      if (closedBanners.includes(b.id) || bannerImpressions.current.has(b.id)) continue;
+      bannerImpressions.current.add(b.id);
+      reportAdEvent(b.id, "impression");
+    }
+  }, [phase, prerollAd, playing, banners, closedBanners]);
 
   useEffect(() => {
     if (nextCountdown == null) return;
@@ -455,11 +536,17 @@ export function Player({
 
   useEffect(() => {
     const v = videoRef.current;
-    if (!v) return;
-    v.volume = volume;
-    v.muted = muted;
-    v.playbackRate = rate;
-  }, [volume, muted, rate, src]);
+    if (v) {
+      v.volume = volume;
+      v.muted = muted;
+      v.playbackRate = rate;
+    }
+    const a = adVideoRef.current;
+    if (a) {
+      a.volume = volume;
+      a.muted = muted;
+    }
+  }, [volume, muted, rate, src, prerollAd]);
 
   // ---- controls ----
   const seekTo = useCallback(
@@ -611,6 +698,7 @@ export function Player({
       if (tag === "INPUT" || tag === "SELECT") return;
       const onButton = tag === "BUTTON";
       wake();
+      if (adRef.current && e.key !== "f" && e.key !== "m") return; // the ad overlay handles input
       switch (e.key) {
         case " ":
         case "k":
@@ -773,7 +861,6 @@ export function Player({
           src={useHls && !nativeHls ? undefined : src}
           className="absolute inset-0 h-full w-full"
           playsInline
-          autoPlay
           onTimeUpdate={onTimeUpdate}
           onProgress={onTimeUpdate}
           onLoadedMetadata={onLoadedMetadata}
@@ -835,7 +922,7 @@ export function Player({
       )}
 
       {/* Subtitle overlay */}
-      {cueText && phase === "ready" && (
+      {cueText && phase === "ready" && !prerollAd && (
         <div
           className={`pointer-events-none absolute inset-x-0 flex justify-center px-4 transition-[bottom] duration-300 ${
             uiVisible ? "bottom-[118px] sm:bottom-32" : "bottom-8 sm:bottom-12"
@@ -857,7 +944,7 @@ export function Player({
       )}
 
       {/* Loading */}
-      {phase !== "error" && (phase !== "ready" || waiting) && (
+      {phase !== "error" && !prerollAd && (phase !== "ready" || waiting) && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-5">
           {phase !== "ready" && (
             <div className="mb-2 flex flex-col items-center gap-2 px-6 text-center">
@@ -882,7 +969,7 @@ export function Player({
       )}
 
       {/* Big center play button when paused */}
-      {phase === "ready" && !playing && !waiting && nextCountdown == null && (
+      {phase === "ready" && !prerollAd && !playing && !waiting && nextCountdown == null && (
         <button
           onClick={togglePlay}
           aria-label={t.play}
@@ -1346,6 +1433,148 @@ export function Player({
             </SubPage>
           )}
         </Sheet>
+      )}
+
+      {/* ===== Pre-roll ad (video before the main video) ===== */}
+      {prerollAd && (() => {
+        const skipAfter = Math.max(0, prerollAd.skipAfterSeconds ?? 10);
+        const canSkip = adBlocked || adTime >= skipAfter || (adDuration > 0 && adDuration <= skipAfter);
+        const remaining = Math.max(0, Math.ceil(skipAfter - adTime));
+        const pctAd = adDuration > 0 ? Math.min(100, (adTime / adDuration) * 100) : 0;
+        return (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-black" dir={fa ? "rtl" : "ltr"}>
+            <video
+              ref={adVideoRef}
+              src={prerollAd.videoUrl ?? undefined}
+              className="absolute inset-0 h-full w-full object-contain"
+              playsInline
+              autoPlay
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                setAdDuration(Number.isFinite(v.duration) ? v.duration : 0);
+                v.volume = volume;
+                v.muted = muted;
+                v.play().catch(() => setAdBlocked(true));
+              }}
+              onTimeUpdate={(e) => setAdTime(e.currentTarget.currentTime)}
+              onPlaying={() => {
+                setAdBlocked(false);
+                if (!adImpression.current) {
+                  adImpression.current = true;
+                  reportAdEvent(prerollAd.id, "impression");
+                }
+              }}
+              onEnded={() => finishAd("complete")}
+              onError={() => finishAd("skip")}
+            />
+
+            {/* Badge + optional click-through */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-3 bg-gradient-to-b from-black/70 to-transparent p-4">
+              <span className="flex items-center gap-2">
+                <span className="rounded-md bg-[#ffd400] px-2 py-0.5 text-xs font-extrabold text-black">{t.adBadge}</span>
+                <span className="max-w-[60vw] truncate text-sm font-semibold text-white/90">{prerollAd.title}</span>
+              </span>
+              {prerollAd.linkUrl && (
+                <a
+                  href={prerollAd.linkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => reportAdEvent(prerollAd.id, "click")}
+                  className="pointer-events-auto rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-white ring-1 ring-white/25 backdrop-blur hover:bg-white/25"
+                >
+                  {fa ? "اطلاعات بیشتر" : "Learn more"}
+                </a>
+              )}
+            </div>
+
+            {/* Autoplay was refused → let the viewer start the ad */}
+            {adBlocked && (
+              <button
+                onClick={() => {
+                  setAdBlocked(false);
+                  adVideoRef.current?.play().catch(() => setAdBlocked(true));
+                }}
+                className="absolute left-1/2 top-1/2 flex h-20 w-20 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white/15 shadow-2xl ring-1 ring-white/30 backdrop-blur-md transition hover:scale-110 hover:bg-white/25"
+                aria-label={t.play}
+              >
+                <Icon name="play" className="h-9 w-9 translate-x-0.5" />
+              </button>
+            )}
+
+            {/* Progress + skip */}
+            <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-4">
+              <div className="flex items-center gap-2">
+                <IconButton label={muted ? t.unmute : t.mute} onClick={() => setMuted((m) => !m)}>
+                  <Icon name={muted || volume === 0 ? "muted" : "volHigh"} />
+                </IconButton>
+                <IconButton label={fullscreen ? t.exitFullscreen : t.fullscreen} onClick={toggleFullscreen}>
+                  <Icon name={fullscreen ? "shrink" : "expand"} />
+                </IconButton>
+              </div>
+              <div className="flex h-9 items-center overflow-hidden rounded-lg bg-black/60 ring-1 ring-white/20 backdrop-blur">
+                <div className="relative h-1 w-24 self-end bg-white/25">
+                  <div className="h-full bg-[#ffd400]" style={{ width: `${pctAd}%` }} />
+                </div>
+                {canSkip ? (
+                  <button
+                    onClick={() => finishAd("skip")}
+                    className="flex h-full items-center gap-1.5 px-3 text-sm font-bold text-white hover:bg-white/15"
+                  >
+                    {t.skipAd}
+                    <Icon name={fa ? "chevron" : "chevron"} className={`h-4 w-4 ${fa ? "rotate-180" : ""}`} />
+                  </button>
+                ) : (
+                  <span className="whitespace-nowrap px-3 text-xs font-semibold text-white/85">
+                    {t.skipAdIn} {n(remaining)} {t.seconds}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===== Banner ads (closable cards, YouTube-style) ===== */}
+      {phase === "ready" && !prerollAd && banners.some((b) => !closedBanners.includes(b.id)) && (
+        <div
+          className={`absolute end-3 z-30 flex flex-col gap-2 transition-[bottom] duration-300 ${
+            uiVisible ? "bottom-[112px]" : "bottom-4"
+          }`}
+        >
+          {banners
+            .filter((b) => !closedBanners.includes(b.id))
+            .map((b) => (
+              <div
+                key={b.id}
+                className="relative w-44 overflow-hidden rounded-xl bg-zinc-900/95 shadow-2xl ring-1 ring-white/15 sm:w-64"
+              >
+                <button
+                  onClick={() => setClosedBanners((c) => [...c, b.id])}
+                  aria-label={t.close}
+                  className="absolute end-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/25 backdrop-blur hover:bg-black"
+                >
+                  <Icon name="close" className="h-3.5 w-3.5" />
+                </button>
+                <a
+                  href={b.linkUrl ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => reportAdEvent(b.id, "click")}
+                  className="block"
+                >
+                  {b.imageUrl ? (
+                    <img src={b.imageUrl} alt={b.title} className="aspect-video w-full object-cover" />
+                  ) : (
+                    <div className="aspect-video w-full bg-white/5" />
+                  )}
+                  <div className="flex items-center gap-1.5 px-2.5 py-2">
+                    <span className="rounded bg-[#ffd400] px-1 text-[10px] font-extrabold text-black">{t.adBadge}</span>
+                    <p className="line-clamp-1 text-xs font-semibold text-white/90" dir="auto">{b.title}</p>
+                  </div>
+                </a>
+              </div>
+            ))}
+        </div>
       )}
 
       <style>{PLAYER_CSS}</style>

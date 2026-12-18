@@ -87,6 +87,9 @@ const fa = {
   only: "تنها ترک موجود",
   loadingEps: "در حال بارگذاری قسمت‌ها…",
   switching: "در حال تغییر منبع…",
+  adBadge: "تبلیغ",
+  skipAd: "رد کردن تبلیغ",
+  skipAdIn: "رد کردن تبلیغ در",
 };
 
 const en: typeof fa = {
@@ -174,6 +177,9 @@ const en: typeof fa = {
   only: "Only track available",
   loadingEps: "Loading episodes…",
   switching: "Switching source…",
+  adBadge: "Ad",
+  skipAd: "Skip ad",
+  skipAdIn: "Skip ad in",
 };
 
 export type PlayerDict = typeof fa;

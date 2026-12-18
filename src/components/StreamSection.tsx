@@ -95,6 +95,8 @@ export function StreamSection({
     season?: number;
     episode?: number;
     resumeAt: number;
+    /** Pre-roll already played for this viewing (source switch). */
+    adSeen?: boolean;
   } | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
 
@@ -488,8 +490,9 @@ export function StreamSection({
             size: s.size,
             friendly: s.browserFriendly,
           }))}
+          skipPreroll={playing.adSeen}
           onSwitchSource={(src, position) =>
-            setPlaying((p) => (p ? { ...p, source: src, resumeAt: position } : p))
+            setPlaying((p) => (p ? { ...p, source: src, resumeAt: position, adSeen: true } : p))
           }
           seasons={seasons}
           onPickEpisode={pickEpisode}
