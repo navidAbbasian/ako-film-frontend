@@ -185,7 +185,14 @@ export function Player({
   /** Banner cards currently on screen (one square + one rectangle at most). */
   const [shownBanners, setShownBanners] = useState<Ad[]>([]);
   const [closedBanners, setClosedBanners] = useState<string[]>([]);
-  /** Film time (seconds) at which banners next appear; null = not scheduled. */
+  /**
+   * Banners are scheduled by the viewer's *watch time* (seconds actually
+   * played), not by the film position: seeking never changes the countdown.
+   * `nextBannerAt` = watch time at which the next banner appears;
+   * null = not scheduled (waiting for the current banner to be closed / off).
+   */
+  const [watchTime, setWatchTime] = useState(0);
+  const watchTimeRef = useRef(0);
   const nextBannerAt = useRef<number | null>(null);
   const adConfigRef = useRef<AdConfig>({
     prerollEnabled: true,
@@ -250,7 +257,8 @@ export function Player({
       const cfg = await fetchAdConfig();
       if (cancelled) return;
       adConfigRef.current = cfg;
-      // Banners right at the start (interval 0, for testing) or every N film minutes.
+      // Banners right at the start (interval 0, for testing) or every N
+      // minutes of watch time.
       const interval = cfg.bannerIntervalMinutes;
       if (cfg.bannersEnabled && (cfg.squareBannersEnabled || cfg.rectangleBannersEnabled)) {
         nextBannerAt.current = interval > 0 ? interval * 60 : 0;
@@ -532,22 +540,39 @@ export function Player({
     if (hasNext && onNext) setNextCountdown(8);
   };
 
-  // Banners appear every `bannerIntervalMinutes` of the film (0 = right at
-  // the start): one square card (bottom-left) and one wide bar (bottom).
+  // Watch time: only counts while the main video is really playing (not
+  // paused, not buffering, not during the pre-roll) — seeking doesn't touch it.
   useEffect(() => {
-    if (phase !== "ready" || prerollAd || !playing || !banners.length) return;
+    if (phase !== "ready" || prerollAd || !playing) return;
+    const id = setInterval(() => {
+      const v = videoRef.current;
+      if (!v || v.paused || v.seeking || v.readyState < 3) return;
+      watchTimeRef.current += 1;
+      setWatchTime(watchTimeRef.current);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [phase, prerollAd, playing]);
+
+  // When every banner on screen is closed → hide it and restart the timer
+  // for the next banner (counted in watch time from now).
+  useEffect(() => {
+    if (!shownBanners.length) return;
+    if (!shownBanners.every((b) => closedBanners.includes(b.id))) return;
+    const interval = adConfigRef.current.bannerIntervalMinutes;
+    nextBannerAt.current = interval > 0 ? watchTimeRef.current + interval * 60 : null;
+    queueMicrotask(() => setShownBanners([]));
+  }, [closedBanners, shownBanners]);
+
+  // Banners appear once the accumulated watch time reaches `bannerIntervalMinutes`
+  // (0 = right at the start, for testing): one square card (bottom-left) and
+  // one wide bar (bottom).
+  useEffect(() => {
+    if (phase !== "ready" || prerollAd || !banners.length) return;
     const cfg = adConfigRef.current;
     const bannersOn = (cfg.squareBannersEnabled || cfg.rectangleBannersEnabled) && cfg.bannersEnabled;
-    if (!bannersOn || nextBannerAt.current == null || time < nextBannerAt.current) return;
-    const interval = cfg.bannerIntervalMinutes;
-    if (interval > 0) {
-      // skip triggers that were passed (e.g. after seeking ahead)
-      let next = nextBannerAt.current;
-      while (next <= time) next += interval * 60;
-      nextBannerAt.current = next;
-    } else {
-      nextBannerAt.current = Number.POSITIVE_INFINITY; // once, at the start
-    }
+    if (!bannersOn || nextBannerAt.current == null || watchTime < nextBannerAt.current) return;
+    if (shownBanners.length) return;
+    nextBannerAt.current = null; // restarted when the banner is closed
     // each banner shape can be switched off on its own in the admin panel
     const square = cfg.squareBannersEnabled ? (banners.find((b) => b.placement === "square") ?? null) : null;
     const rectangle = cfg.rectangleBannersEnabled ? (banners.find((b) => b.placement !== "square") ?? null) : null;
@@ -558,7 +583,7 @@ export function Player({
       setClosedBanners([]);
       setShownBanners(pick);
     });
-  }, [time, playing, phase, prerollAd, banners]);
+  }, [watchTime, phase, prerollAd, banners, shownBanners.length]);
 
   // Each time a banner is put on screen it counts as one impression.
   useEffect(() => {
@@ -570,7 +595,11 @@ export function Player({
     if (!shownBanners.length) return;
     const secs = adConfigRef.current.bannerDurationSeconds;
     if (secs <= 0) return;
-    const id = setTimeout(() => setShownBanners([]), secs * 1000);
+    const id = setTimeout(() => {
+      const interval = adConfigRef.current.bannerIntervalMinutes;
+      nextBannerAt.current = interval > 0 ? watchTimeRef.current + interval * 60 : null;
+      setShownBanners([]);
+    }, secs * 1000);
     return () => clearTimeout(id);
   }, [shownBanners]);
 
