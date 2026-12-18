@@ -31,7 +31,7 @@ import {
 import { saveProgress } from "@/lib/library";
 import { formatTime, playerDict, toFaDigits, type PlayerDict } from "@/lib/player-i18n";
 import { reportClientError } from "@/lib/report-error";
-import { fetchAds, reportAdEvent, type Ad } from "@/lib/ads";
+import { fetchAdConfig, fetchAds, reportAdEvent, type Ad, type AdConfig } from "@/lib/ads";
 
 export interface PlayerSource {
   magnet: string;
@@ -182,8 +182,17 @@ export function Player({
   const adVideoRef = useRef<HTMLVideoElement>(null);
   const adImpression = useRef(false);
   const [banners, setBanners] = useState<Ad[]>([]);
+  /** Banner cards currently on screen (one square + one rectangle at most). */
+  const [shownBanners, setShownBanners] = useState<Ad[]>([]);
   const [closedBanners, setClosedBanners] = useState<string[]>([]);
-  const bannerImpressions = useRef(new Set<string>());
+  /** Film time (seconds) at which banners next appear; null = not scheduled. */
+  const nextBannerAt = useRef<number | null>(null);
+  const adConfigRef = useRef<AdConfig>({
+    prerollEnabled: true,
+    bannersEnabled: true,
+    bannerIntervalMinutes: 0,
+    bannerDurationSeconds: 0,
+  });
   // The main video waits while ads are being fetched / the pre-roll is playing.
   const blockMainRef = useRef(true);
   const mainReadyRef = useRef(false);
@@ -232,29 +241,35 @@ export function Player({
     v.play().catch(() => setPlaying(false));
   }, []);
 
-  // Load ads once when the player opens.
+  // Load ad settings + ads once when the player opens.
   useEffect(() => {
     let cancelled = false;
-    if (skipPreroll) {
-      blockMainRef.current = false;
-      maybeStartMain();
-      void fetchAds("banner").then((list) => !cancelled && setBanners(list.slice(0, 2)));
-      return () => {
-        cancelled = true;
-      };
-    }
-    void fetchAds("preroll").then((list) => {
+    void (async () => {
+      const cfg = await fetchAdConfig();
       if (cancelled) return;
-      if (list.length) {
+      adConfigRef.current = cfg;
+      // Banners right at the start (interval 0, for testing) or every N film minutes.
+      const interval = cfg.bannerIntervalMinutes;
+      if (cfg.bannersEnabled) nextBannerAt.current = interval > 0 ? interval * 60 : 0;
+      const list = await fetchAds("banner");
+      if (cancelled) return;
+      setBanners(list);
+      if (skipPreroll) {
+        blockMainRef.current = false;
+        maybeStartMain();
+        return;
+      }
+      const prerolls = cfg.prerollEnabled ? await fetchAds("preroll") : [];
+      if (cancelled) return;
+      if (prerolls.length) {
         blockMainRef.current = true;
         videoRef.current?.pause(); // in case it already started
-        setPrerollAd(list[0]);
+        setPrerollAd(prerolls[0]);
       } else {
         blockMainRef.current = false;
         maybeStartMain();
       }
-    });
-    void fetchAds("banner").then((list) => !cancelled && setBanners(list.slice(0, 2)));
+    })();
     return () => {
       cancelled = true;
     };
@@ -513,15 +528,45 @@ export function Player({
     if (hasNext && onNext) setNextCountdown(8);
   };
 
-  // A banner counts as an impression once, when it is actually on screen.
+  // Banners appear every `bannerIntervalMinutes` of the film (0 = right at
+  // the start): one square card (bottom-left) and one wide bar (bottom).
   useEffect(() => {
-    if (phase !== "ready" || prerollAd || !playing) return;
-    for (const b of banners) {
-      if (closedBanners.includes(b.id) || bannerImpressions.current.has(b.id)) continue;
-      bannerImpressions.current.add(b.id);
-      reportAdEvent(b.id, "impression");
+    if (phase !== "ready" || prerollAd || !playing || !banners.length) return;
+    const cfg = adConfigRef.current;
+    if (!cfg.bannersEnabled || nextBannerAt.current == null || time < nextBannerAt.current) return;
+    const interval = cfg.bannerIntervalMinutes;
+    if (interval > 0) {
+      // skip triggers that were passed (e.g. after seeking ahead)
+      let next = nextBannerAt.current;
+      while (next <= time) next += interval * 60;
+      nextBannerAt.current = next;
+    } else {
+      nextBannerAt.current = Number.POSITIVE_INFINITY; // once, at the start
     }
-  }, [phase, prerollAd, playing, banners, closedBanners]);
+    const square = banners.find((b) => b.placement === "square") ?? null;
+    const rectangle = banners.find((b) => b.placement !== "square") ?? null;
+    const pick = [square, rectangle].filter((b): b is Ad => b !== null);
+    if (!pick.length) return;
+    // (deferred: the state update happens outside this effect's synchronous body)
+    queueMicrotask(() => {
+      setClosedBanners([]);
+      setShownBanners(pick);
+    });
+  }, [time, playing, phase, prerollAd, banners]);
+
+  // Each time a banner is put on screen it counts as one impression.
+  useEffect(() => {
+    for (const b of shownBanners) reportAdEvent(b.id, "impression");
+  }, [shownBanners]);
+
+  // Optional auto-hide (settings.bannerDurationSeconds; 0 = until closed).
+  useEffect(() => {
+    if (!shownBanners.length) return;
+    const secs = adConfigRef.current.bannerDurationSeconds;
+    if (secs <= 0) return;
+    const id = setTimeout(() => setShownBanners([]), secs * 1000);
+    return () => clearTimeout(id);
+  }, [shownBanners]);
 
   useEffect(() => {
     if (nextCountdown == null) return;
@@ -1501,7 +1546,12 @@ export function Player({
               </button>
             )}
 
-            {/* Progress + skip */}
+            {/* Thin ad progress line at the very bottom */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-white/20">
+              <div className="h-full bg-[#ffd400] transition-[width] duration-300 ease-linear" style={{ width: `${pctAd}%` }} />
+            </div>
+
+            {/* Bottom controls: sound + fullscreen (start side), skip box (end side, like YouTube) */}
             <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-4">
               <div className="flex items-center gap-2">
                 <IconButton label={muted ? t.unmute : t.mute} onClick={() => setMuted((m) => !m)}>
@@ -1511,47 +1561,62 @@ export function Player({
                   <Icon name={fullscreen ? "shrink" : "expand"} />
                 </IconButton>
               </div>
-              <div className="flex h-9 items-center overflow-hidden rounded-lg bg-black/60 ring-1 ring-white/20 backdrop-blur">
-                <div className="relative h-1 w-24 self-end bg-white/25">
-                  <div className="h-full bg-[#ffd400]" style={{ width: `${pctAd}%` }} />
-                </div>
-                {canSkip ? (
-                  <button
-                    onClick={() => finishAd("skip")}
-                    className="flex h-full items-center gap-1.5 px-3 text-sm font-bold text-white hover:bg-white/15"
-                  >
-                    {t.skipAd}
-                    <Icon name={fa ? "chevron" : "chevron"} className={`h-4 w-4 ${fa ? "rotate-180" : ""}`} />
-                  </button>
-                ) : (
-                  <span className="whitespace-nowrap px-3 text-xs font-semibold text-white/85">
+              {canSkip ? (
+                <button
+                  onClick={() => finishAd("skip")}
+                  className="flex h-11 items-center gap-2 rounded-md bg-white/95 px-5 text-sm font-extrabold text-black shadow-lg ring-1 ring-black/10 transition hover:bg-white active:scale-95 sm:h-12 sm:text-base"
+                >
+                  {t.skipAd}
+                  <Icon name="skip" className={`h-5 w-5 ${fa ? "-scale-x-100" : ""}`} />
+                </button>
+              ) : (
+                <span
+                  className="relative flex h-11 min-w-[132px] cursor-default items-center justify-center overflow-hidden rounded-md bg-black/70 px-4 text-sm font-bold text-white ring-1 ring-white/15 backdrop-blur sm:h-12"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={skipAfter}
+                  aria-valuenow={Math.min(skipAfter, Math.floor(adTime))}
+                >
+                  {/* the box fills up as the skip time approaches (YouTube-style) */}
+                  <span
+                    className="absolute inset-y-0 start-0 bg-white/25 transition-[width] duration-300 ease-linear"
+                    style={{ width: `${skipAfter > 0 ? Math.min(100, (adTime / skipAfter) * 100) : 100}%` }}
+                  />
+                  <span className="relative whitespace-nowrap">
                     {t.skipAdIn} {n(remaining)} {t.seconds}
                   </span>
-                )}
-              </div>
+                </span>
+              )}
             </div>
           </div>
         );
       })()}
 
-      {/* ===== Banner ads (closable cards, YouTube-style) ===== */}
-      {phase === "ready" && !prerollAd && banners.some((b) => !closedBanners.includes(b.id)) && (
-        <div
-          className={`absolute end-3 z-30 flex flex-col gap-2 transition-[bottom] duration-300 ${
-            uiVisible ? "bottom-[112px]" : "bottom-4"
-          }`}
-        >
-          {banners
-            .filter((b) => !closedBanners.includes(b.id))
-            .map((b) => (
+      {/* ===== Banner ads: square card (bottom-left) + wide bar (bottom) ===== */}
+      {phase === "ready" && !prerollAd && (
+        <>
+          {shownBanners
+            .filter((b) => b.placement === "square" && !closedBanners.includes(b.id))
+            .map((b) => {
+              // when the wide bar is also on screen, sit above it
+              const rectShown = shownBanners.some((x) => x.placement !== "square" && !closedBanners.includes(x.id));
+              return (
               <div
                 key={b.id}
-                className="relative w-44 overflow-hidden rounded-xl bg-zinc-900/95 shadow-2xl ring-1 ring-white/15 sm:w-64"
+                className={`absolute left-3 z-30 w-28 overflow-hidden rounded-xl bg-zinc-900/95 shadow-2xl ring-1 ring-white/15 transition-[bottom] duration-300 sm:w-36 ${
+                  rectShown
+                    ? uiVisible
+                      ? "bottom-[184px] sm:bottom-[216px]"
+                      : "bottom-[88px] sm:bottom-[120px]"
+                    : uiVisible
+                      ? "bottom-[112px]"
+                      : "bottom-4"
+                }`}
               >
                 <button
                   onClick={() => setClosedBanners((c) => [...c, b.id])}
                   aria-label={t.close}
-                  className="absolute end-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/25 backdrop-blur hover:bg-black"
+                  className="absolute right-1.5 top-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/25 backdrop-blur hover:bg-black"
                 >
                   <Icon name="close" className="h-3.5 w-3.5" />
                 </button>
@@ -1563,18 +1628,57 @@ export function Player({
                   className="block"
                 >
                   {b.imageUrl ? (
-                    <img src={b.imageUrl} alt={b.title} className="aspect-video w-full object-cover" />
+                    <img src={b.imageUrl} alt={b.title} className="aspect-square w-full object-cover" />
                   ) : (
-                    <div className="aspect-video w-full bg-white/5" />
+                    <div className="aspect-square w-full bg-white/5" />
                   )}
-                  <div className="flex items-center gap-1.5 px-2.5 py-2">
-                    <span className="rounded bg-[#ffd400] px-1 text-[10px] font-extrabold text-black">{t.adBadge}</span>
-                    <p className="line-clamp-1 text-xs font-semibold text-white/90" dir="auto">{b.title}</p>
+                  <div className="flex items-center gap-1 px-2 py-1.5">
+                    <span className="shrink-0 rounded bg-[#ffd400] px-1 text-[10px] font-extrabold text-black">{t.adBadge}</span>
+                    <p className="line-clamp-1 text-[11px] font-semibold text-white/90" dir="auto">{b.title}</p>
                   </div>
                 </a>
               </div>
+              );
+            })}
+
+          {shownBanners
+            .filter((b) => b.placement !== "square" && !closedBanners.includes(b.id))
+            .map((b) => (
+              <div
+                key={b.id}
+                className={`absolute left-1/2 z-30 flex h-16 w-[min(92vw,720px)] -translate-x-1/2 overflow-hidden rounded-xl bg-zinc-900/95 shadow-2xl ring-1 ring-white/15 transition-[bottom] duration-300 sm:h-24 ${
+                  uiVisible ? "bottom-[112px]" : "bottom-4"
+                }`}
+                dir={fa ? "rtl" : "ltr"}
+              >
+                <a
+                  href={b.linkUrl ?? undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => reportAdEvent(b.id, "click")}
+                  className="flex min-w-0 flex-1 items-center gap-3 pe-10"
+                >
+                  {b.imageUrl && (
+                    <img src={b.imageUrl} alt={b.title} className="h-full w-40 shrink-0 object-cover sm:w-56" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-block rounded bg-[#ffd400] px-1.5 text-[10px] font-extrabold text-black">{t.adBadge}</span>
+                    <p className="mt-1 line-clamp-1 text-xs font-bold text-white/95 sm:text-sm" dir="auto">{b.title}</p>
+                    {b.linkUrl && (
+                      <p className="mt-0.5 line-clamp-1 text-[11px] text-white/50" dir="ltr">{new URL(b.linkUrl).hostname}</p>
+                    )}
+                  </div>
+                </a>
+                <button
+                  onClick={() => setClosedBanners((c) => [...c, b.id])}
+                  aria-label={t.close}
+                  className="absolute end-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/25 backdrop-blur hover:bg-black"
+                >
+                  <Icon name="close" className="h-3.5 w-3.5" />
+                </button>
+              </div>
             ))}
-        </div>
+        </>
       )}
 
       <style>{PLAYER_CSS}</style>
@@ -1953,7 +2057,7 @@ function EpisodesDrawer({
 type IconName =
   | "play" | "pause" | "rewind" | "forward" | "next" | "episodes" | "cc" | "gear"
   | "pip" | "expand" | "shrink" | "back" | "muted" | "volLow" | "volHigh" | "speed"
-  | "audio" | "hd" | "info" | "chevron" | "check" | "upload" | "close" | "download";
+  | "audio" | "hd" | "info" | "chevron" | "check" | "upload" | "close" | "download" | "skip";
 
 const PATHS: Record<IconName, { d: string; fill?: boolean }> = {
   play: { d: "M8 5.14v13.72a1 1 0 0 0 1.52.85l10.8-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z", fill: true },
@@ -1979,6 +2083,7 @@ const PATHS: Record<IconName, { d: string; fill?: boolean }> = {
   check: { d: "M5 12.5l4.5 4.5L19 7.5" },
   upload: { d: "M12 16V4M7 9l5-5 5 5M4 20h16" },
   close: { d: "M6 6l12 12M18 6L6 18" },
+  skip: { d: "M5 5l10 7-10 7zM18 5v14", fill: true },
   download: { d: "M12 4v11M7 10l5 5 5-5M5 20h14" },
 };
 
