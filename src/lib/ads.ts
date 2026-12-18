@@ -16,6 +16,8 @@ export interface Ad {
 export interface AdConfig {
   prerollEnabled: boolean;
   bannersEnabled: boolean;
+  squareBannersEnabled: boolean;
+  rectangleBannersEnabled: boolean;
   /** 0 = banners right at the start; e.g. 20 = every 20 minutes of the film. */
   bannerIntervalMinutes: number;
   /** Auto-hide banners after N seconds (0 = until closed). */
@@ -25,9 +27,19 @@ export interface AdConfig {
 const DEFAULT_CONFIG: AdConfig = {
   prerollEnabled: true,
   bannersEnabled: true,
+  squareBannersEnabled: true,
+  rectangleBannersEnabled: true,
   bannerIntervalMinutes: 0,
   bannerDurationSeconds: 0,
 };
+
+/** Absolute URL for an ad media path (uploaded files are served under /api/ads/media). */
+export function adMediaUrl(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  if (/^https?:\/\//.test(url)) return url;
+  if (url.startsWith("/api/")) return `${API_BASE}${url.slice(4)}`;
+  return url;
+}
 
 /** Active ads of one kind; empty list when the backend has none or can't be reached. */
 export async function fetchAds(kind: "preroll" | "banner"): Promise<Ad[]> {
@@ -113,7 +125,7 @@ async function adminCall<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       "X-Admin-Token": getAdminToken() ?? "",
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
     },
   });
   if (!res.ok) {
@@ -133,5 +145,14 @@ export const adminUpdateAd = (id: string, patch: Partial<AdminAdInput>) =>
 export const adminDeleteAd = (id: string) =>
   adminCall<void>(`/admin/ads/${id}`, { method: "DELETE" });
 export const adminGetSettings = () => adminCall<AdminAdSettings>("/admin/ads/settings");
+/** Upload a video or image file; returns its public URL (/api/ads/media/…). */
+export async function adminUploadAdMedia(file: File): Promise<{ url: string; size: number; name: string }> {
+  const form = new FormData();
+  form.append("file", file);
+  return adminCall<{ url: string; size: number; name: string }>("/admin/ads/upload", {
+    method: "POST",
+    body: form,
+  });
+}
 export const adminUpdateSettings = (patch: Partial<AdConfig>) =>
   adminCall<AdminAdSettings>("/admin/ads/settings", { method: "PATCH", body: JSON.stringify(patch) });

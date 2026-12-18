@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   adminCreateAd,
   adminDeleteAd,
@@ -8,6 +8,8 @@ import {
   adminListAds,
   adminUpdateAd,
   adminUpdateSettings,
+  adminUploadAdMedia,
+  adMediaUrl,
   getAdminToken,
   setAdminToken,
   type AdminAd,
@@ -33,6 +35,29 @@ export function AdminAds() {
   const [editing, setEditing] = useState<Partial<AdminAdInput> & { id?: string } | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Current media URL in the ad form (typed or uploaded). */
+  const [mediaUrl, setMediaUrl] = useState("");
+  const [uploading, setUploading] = useState(false);
+
+  const openForm = (initial: Partial<AdminAdInput> & { id?: string }) => {
+    setFormErr(null);
+    setEditing(initial);
+    setMediaUrl((initial.kind === "banner" ? initial.imageUrl : initial.videoUrl) ?? "");
+  };
+
+  const onUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    setFormErr(null);
+    try {
+      const res = await adminUploadAdMedia(file);
+      setMediaUrl(res.url);
+    } catch (er) {
+      setFormErr(er instanceof Error ? er.message : "خطا در بارگذاری");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setErr(null);
@@ -93,7 +118,8 @@ export function AdminAds() {
       const f = new FormData(e.currentTarget);
       const next = await adminUpdateSettings({
         prerollEnabled: f.get("prerollEnabled") === "on",
-        bannersEnabled: f.get("bannersEnabled") === "on",
+        squareBannersEnabled: f.get("squareBannersEnabled") === "on",
+        rectangleBannersEnabled: f.get("rectangleBannersEnabled") === "on",
         bannerIntervalMinutes: Math.max(0, Number(f.get("bannerIntervalMinutes")) || 0),
         bannerDurationSeconds: Math.max(0, Number(f.get("bannerDurationSeconds")) || 0),
       });
@@ -115,8 +141,8 @@ export function AdminAds() {
     const input: AdminAdInput = {
       kind,
       title: String(f.get("title") ?? "").trim(),
-      videoUrl: kind === "preroll" ? String(f.get("videoUrl") ?? "").trim() || null : null,
-      imageUrl: kind === "banner" ? String(f.get("imageUrl") ?? "").trim() || null : null,
+      videoUrl: kind === "preroll" ? mediaUrl.trim() || null : null,
+      imageUrl: kind === "banner" ? mediaUrl.trim() || null : null,
       linkUrl: String(f.get("linkUrl") ?? "").trim() || null,
       placement: kind === "banner" ? ((f.get("placement") as "square" | "rectangle") ?? "rectangle") : undefined,
       skipAfterSeconds: kind === "preroll" ? Number(f.get("skipAfterSeconds")) || 0 : undefined,
@@ -186,8 +212,12 @@ export function AdminAds() {
               <input name="prerollEnabled" type="checkbox" defaultChecked={settings.prerollEnabled} className="h-5 w-5 accent-[var(--accent)]" />
             </label>
             <label className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.04] px-4 py-3 ring-1 ring-white/10">
-              <span className="text-sm font-semibold">نمایش بنرها</span>
-              <input name="bannersEnabled" type="checkbox" defaultChecked={settings.bannersEnabled} className="h-5 w-5 accent-[var(--accent)]" />
+              <span className="text-sm font-semibold">نمایش بنر مربع (گوشه پایین چپ)</span>
+              <input name="squareBannersEnabled" type="checkbox" defaultChecked={settings.squareBannersEnabled} className="h-5 w-5 accent-[var(--accent)]" />
+            </label>
+            <label className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.04] px-4 py-3 ring-1 ring-white/10">
+              <span className="text-sm font-semibold">نمایش بنر مستطیل (پایین صفحه)</span>
+              <input name="rectangleBannersEnabled" type="checkbox" defaultChecked={settings.rectangleBannersEnabled} className="h-5 w-5 accent-[var(--accent)]" />
             </label>
             <label className="block space-y-1.5">
               <span className="text-sm font-semibold text-white/70">فاصله نمایش بنرها (دقیقه از فیلم)</span>
@@ -231,7 +261,7 @@ export function AdminAds() {
             <button
               onClick={() => {
                 setFormErr(null);
-                setEditing({ kind: "preroll", skipAfterSeconds: 10, priority: 10, active: true });
+                openForm({ kind: "preroll", skipAfterSeconds: 10, priority: 10, active: true });
               }}
               className="rounded-full bg-white px-4 py-2 text-sm font-bold text-black hover:bg-white/85"
             >
@@ -240,7 +270,7 @@ export function AdminAds() {
             <button
               onClick={() => {
                 setFormErr(null);
-                setEditing({ kind: "banner", placement: "rectangle", priority: 1, active: true });
+                openForm({ kind: "banner", placement: "rectangle", priority: 1, active: true });
               }}
               className="rounded-full bg-white px-4 py-2 text-sm font-bold text-black hover:bg-white/85"
             >
@@ -302,8 +332,7 @@ export function AdminAds() {
                       <div className="flex justify-end gap-1.5">
                         <button
                           onClick={() => {
-                            setFormErr(null);
-                            setEditing({
+                            openForm({
                               id: a.id,
                               kind: a.kind,
                               title: a.title,
@@ -351,9 +380,14 @@ export function AdminAds() {
 
             {editing.kind === "preroll" ? (
               <>
-                <Field label="آدرس ویدیو (mp4)">
-                  <input name="videoUrl" type="url" dir="ltr" defaultValue={editing.videoUrl ?? ""} required className={inputCls} />
-                </Field>
+                <MediaField
+                  label="فایل ویدیو (mp4 / webm)"
+                  kind="video"
+                  url={mediaUrl}
+                  onChange={setMediaUrl}
+                  uploading={uploading}
+                  onUpload={onUpload}
+                />
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="رد کردن بعد از (ثانیه)">
                     <input name="skipAfterSeconds" type="number" min={0} max={120} defaultValue={editing.skipAfterSeconds ?? 10} className={inputCls} />
@@ -376,9 +410,14 @@ export function AdminAds() {
                     <input name="priority" type="number" defaultValue={editing.priority ?? 0} className={inputCls} />
                   </Field>
                 </div>
-                <Field label="آدرس تصویر بنر">
-                  <input name="imageUrl" type="url" dir="ltr" defaultValue={editing.imageUrl ?? ""} required className={inputCls} />
-                </Field>
+                <MediaField
+                  label="تصویر بنر (png / jpg / webp)"
+                  kind="image"
+                  url={mediaUrl}
+                  onChange={setMediaUrl}
+                  uploading={uploading}
+                  onUpload={onUpload}
+                />
               </>
             )}
 
@@ -435,4 +474,61 @@ function toLocalInput(iso?: string | null): string {
   if (Number.isNaN(d.getTime())) return "";
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Media URL input with an upload button and a small preview for images. */
+function MediaField({
+  label,
+  kind,
+  url,
+  onChange,
+  uploading,
+  onUpload,
+}: {
+  label: string;
+  kind: "video" | "image";
+  url: string;
+  onChange: (v: string) => void;
+  uploading: boolean;
+  onUpload: (f: File | undefined) => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const preview = url && kind === "image" ? adMediaUrl(url) : null;
+  return (
+    <div className="space-y-1.5">
+      <span className="text-sm font-semibold text-white/70">{label}</span>
+      <div className="flex gap-2">
+        <input
+          value={url}
+          onChange={(e) => onChange(e.target.value)}
+          dir="ltr"
+          required
+          placeholder="https://…  یا فایل را بارگذاری کنید"
+          className={inputCls}
+        />
+        <button
+          type="button"
+          disabled={uploading}
+          onClick={() => fileRef.current?.click()}
+          className="shrink-0 rounded-xl bg-white/10 px-4 text-sm font-bold text-white ring-1 ring-white/15 hover:bg-white/20 disabled:opacity-50"
+        >
+          {uploading ? "…" : "⬆ بارگذاری"}
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept={kind === "video" ? "video/mp4,video/webm,.mp4,.webm,.mov" : "image/png,image/jpeg,image/webp,image/gif"}
+          className="hidden"
+          onChange={(e) => {
+            onUpload(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+      </div>
+      {preview && (
+        // eslint-disable-next-line @next/next/no-img-element -- preview of an uploaded/external image
+        <img src={preview} alt="" className="mt-2 h-24 rounded-lg object-cover ring-1 ring-white/10" />
+      )}
+    </div>
+  );
 }

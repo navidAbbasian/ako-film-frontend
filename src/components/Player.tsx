@@ -31,7 +31,7 @@ import {
 import { saveProgress } from "@/lib/library";
 import { formatTime, playerDict, toFaDigits, type PlayerDict } from "@/lib/player-i18n";
 import { reportClientError } from "@/lib/report-error";
-import { fetchAdConfig, fetchAds, reportAdEvent, type Ad, type AdConfig } from "@/lib/ads";
+import { adMediaUrl, fetchAdConfig, fetchAds, reportAdEvent, type Ad, type AdConfig } from "@/lib/ads";
 
 export interface PlayerSource {
   magnet: string;
@@ -190,6 +190,8 @@ export function Player({
   const adConfigRef = useRef<AdConfig>({
     prerollEnabled: true,
     bannersEnabled: true,
+    squareBannersEnabled: true,
+    rectangleBannersEnabled: true,
     bannerIntervalMinutes: 0,
     bannerDurationSeconds: 0,
   });
@@ -250,7 +252,9 @@ export function Player({
       adConfigRef.current = cfg;
       // Banners right at the start (interval 0, for testing) or every N film minutes.
       const interval = cfg.bannerIntervalMinutes;
-      if (cfg.bannersEnabled) nextBannerAt.current = interval > 0 ? interval * 60 : 0;
+      if (cfg.bannersEnabled && (cfg.squareBannersEnabled || cfg.rectangleBannersEnabled)) {
+        nextBannerAt.current = interval > 0 ? interval * 60 : 0;
+      }
       const list = await fetchAds("banner");
       if (cancelled) return;
       setBanners(list);
@@ -533,7 +537,8 @@ export function Player({
   useEffect(() => {
     if (phase !== "ready" || prerollAd || !playing || !banners.length) return;
     const cfg = adConfigRef.current;
-    if (!cfg.bannersEnabled || nextBannerAt.current == null || time < nextBannerAt.current) return;
+    const bannersOn = (cfg.squareBannersEnabled || cfg.rectangleBannersEnabled) && cfg.bannersEnabled;
+    if (!bannersOn || nextBannerAt.current == null || time < nextBannerAt.current) return;
     const interval = cfg.bannerIntervalMinutes;
     if (interval > 0) {
       // skip triggers that were passed (e.g. after seeking ahead)
@@ -543,8 +548,9 @@ export function Player({
     } else {
       nextBannerAt.current = Number.POSITIVE_INFINITY; // once, at the start
     }
-    const square = banners.find((b) => b.placement === "square") ?? null;
-    const rectangle = banners.find((b) => b.placement !== "square") ?? null;
+    // each banner shape can be switched off on its own in the admin panel
+    const square = cfg.squareBannersEnabled ? (banners.find((b) => b.placement === "square") ?? null) : null;
+    const rectangle = cfg.rectangleBannersEnabled ? (banners.find((b) => b.placement !== "square") ?? null) : null;
     const pick = [square, rectangle].filter((b): b is Ad => b !== null);
     if (!pick.length) return;
     // (deferred: the state update happens outside this effect's synchronous body)
@@ -1490,7 +1496,7 @@ export function Player({
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-black" dir={fa ? "rtl" : "ltr"}>
             <video
               ref={adVideoRef}
-              src={prerollAd.videoUrl ?? undefined}
+              src={adMediaUrl(prerollAd.videoUrl)}
               className="absolute inset-0 h-full w-full object-contain"
               playsInline
               autoPlay
@@ -1564,28 +1570,46 @@ export function Player({
               {canSkip ? (
                 <button
                   onClick={() => finishAd("skip")}
-                  className="flex h-11 items-center gap-2 rounded-md bg-white/95 px-5 text-sm font-extrabold text-black shadow-lg ring-1 ring-black/10 transition hover:bg-white active:scale-95 sm:h-12 sm:text-base"
+                  className="flex h-11 items-center gap-2.5 rounded-md bg-black/70 pe-3 ps-4 text-sm font-extrabold text-white ring-1 ring-white/25 backdrop-blur transition hover:bg-black/85 active:scale-95 sm:h-12 sm:text-base"
                 >
-                  {t.skipAd}
+                  <span>{t.skipAd}</span>
+                  {adDuration > 0 && (
+                    <span className="text-xs font-semibold tabular-nums text-white/70" dir="ltr">
+                      {formatTime(Math.max(0, adDuration - adTime), locale)}
+                    </span>
+                  )}
                   <Icon name="skip" className={`h-5 w-5 ${fa ? "-scale-x-100" : ""}`} />
                 </button>
               ) : (
-                <span
-                  className="relative flex h-11 min-w-[132px] cursor-default items-center justify-center overflow-hidden rounded-md bg-black/70 px-4 text-sm font-bold text-white ring-1 ring-white/15 backdrop-blur sm:h-12"
+                <button
+                  onClick={() => {
+                    // once the skip time is reached the round timer turns into the skip button
+                    if (adTime >= skipAfter) finishAd("skip");
+                  }}
+                  className="relative flex h-12 w-12 cursor-default items-center justify-center"
+                  aria-label={`${t.skipAdIn} ${n(remaining)} ${t.seconds}`}
                   role="progressbar"
                   aria-valuemin={0}
                   aria-valuemax={skipAfter}
                   aria-valuenow={Math.min(skipAfter, Math.floor(adTime))}
                 >
-                  {/* the box fills up as the skip time approaches (YouTube-style) */}
-                  <span
-                    className="absolute inset-y-0 start-0 bg-white/25 transition-[width] duration-300 ease-linear"
-                    style={{ width: `${skipAfter > 0 ? Math.min(100, (adTime / skipAfter) * 100) : 100}%` }}
-                  />
-                  <span className="relative whitespace-nowrap">
-                    {t.skipAdIn} {n(remaining)} {t.seconds}
-                  </span>
-                </span>
+                  <svg viewBox="0 0 48 48" className="absolute inset-0 h-full w-full -rotate-90">
+                    <circle cx="24" cy="24" r="21" fill="rgba(0,0,0,.65)" stroke="rgba(255,255,255,.3)" strokeWidth="3" />
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r="21"
+                      fill="none"
+                      stroke="#ffd400"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeDasharray={2 * Math.PI * 21}
+                      strokeDashoffset={2 * Math.PI * 21 * (1 - (skipAfter > 0 ? Math.min(1, adTime / skipAfter) : 1))}
+                      className="transition-[stroke-dashoffset] duration-300 ease-linear"
+                    />
+                  </svg>
+                  <span className="relative text-base font-extrabold tabular-nums text-white">{n(remaining)}</span>
+                </button>
               )}
             </div>
           </div>
@@ -1628,7 +1652,7 @@ export function Player({
                   className="block"
                 >
                   {b.imageUrl ? (
-                    <img src={b.imageUrl} alt={b.title} className="aspect-square w-full object-cover" />
+                    <img src={adMediaUrl(b.imageUrl)} alt={b.title} className="aspect-square w-full object-cover" />
                   ) : (
                     <div className="aspect-square w-full bg-white/5" />
                   )}
@@ -1659,7 +1683,7 @@ export function Player({
                   className="flex min-w-0 flex-1 items-center gap-3 pe-10"
                 >
                   {b.imageUrl && (
-                    <img src={b.imageUrl} alt={b.title} className="h-full w-40 shrink-0 object-cover sm:w-56" />
+                    <img src={adMediaUrl(b.imageUrl)} alt={b.title} className="h-full w-40 shrink-0 object-cover sm:w-56" />
                   )}
                   <div className="min-w-0 flex-1">
                     <span className="inline-block rounded bg-[#ffd400] px-1.5 text-[10px] font-extrabold text-black">{t.adBadge}</span>
